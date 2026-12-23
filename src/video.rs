@@ -4,6 +4,10 @@ use iced_video_player::{Video, gst, gst_app, gst_pbutils};
 use cosmic::action;
 use cosmic::app::Task;
 use cosmic::config::tablet_mode;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const SUSPICIOUS_AUDIO_GAP_DURATION: gst::ClockTime = gst::ClockTime::SECOND;
 
@@ -74,11 +78,72 @@ pub fn video_decoder(pipeline: &gst::Pipeline) -> Option<(String, bool)> {
 }
 
 /// Frames in dmabufs first. Without them, frames in the memory of the system.
-const TABLET_CAPS: &str = "\
+const SHARED_CAPS: &str = "\
     video/x-raw(memory:DMABuf,meta:GstVideoOverlayComposition),format=DMA_DRM,drm-format=NV12,pixel-aspect-ratio=1/1;\
     video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,pixel-aspect-ratio=1/1;\
     video/x-raw(meta:GstVideoOverlayComposition),format=NV12,pixel-aspect-ratio=1/1;\
     video/x-raw,format=NV12,pixel-aspect-ratio=1/1";
+
+const TABLET_CAPS: &str = "\
+    video/x-raw(meta:GstVideoOverlayComposition),format=NV12,pixel-aspect-ratio=1/1;\
+    video/x-raw,format=NV12,pixel-aspect-ratio=1/1";
+
+/// Ways to show a video on a tablet, best one first. If one fails, the next one is tried.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Way {
+    /// The decoder in hardware hands its frames to the sink
+    Direct,
+    /// The decoder in hardware, with converters behind it that can turn the picture
+    Converted,
+    Software,
+}
+
+/// The way into the sink of the video, which can lead past the converters
+struct Entrance {
+    ghost: gst::GhostPad,
+    converters: gst::Pad,
+    last_converter: gst::Pad,
+    sink: gst::Pad,
+}
+
+impl Entrance {
+    fn new(ghost: gst::GhostPad, sink: gst::Pad) -> Option<Self> {
+        Some(Self {
+            converters: ghost.target()?,
+            last_converter: sink.peer()?,
+            ghost,
+            sink,
+        })
+    }
+
+    /// A pad takes one link only, so the old one has to go first
+    fn connect(&self, direct: bool) -> Result<(), Box<dyn std::error::Error>> {
+        self.ghost.set_target(None::<&gst::Pad>)?;
+        if direct {
+            if self.last_converter.is_linked() {
+                self.last_converter.unlink(&self.sink)?;
+            }
+            self.ghost.set_target(Some(&self.sink))?;
+        } else {
+            if !self.last_converter.is_linked() {
+                self.last_converter.link(&self.sink)?;
+            }
+            self.ghost.set_target(Some(&self.converters))?;
+        }
+        Ok(())
+    }
+}
+
+/// Phones store videos as the sensor sees them, with a tag that says how to turn them
+fn is_turned(pipeline: &gst::Pipeline) -> bool {
+    pipeline
+        .emit_by_name::<Option<gst::TagList>>("get-video-tags", &[&0i32])
+        .and_then(|x| {
+            x.get::<gst::tags::ImageOrientation>()
+                .map(|x| x.get() != "rotate-0")
+        })
+        .unwrap_or(false)
+}
 
 fn is_video_decoder(element: &gst::Element) -> bool {
     element.factory().is_some_and(|x| {
@@ -108,19 +173,71 @@ pub fn new_video(
     url: &url::Url,
     settings: VideoSettings,
 ) -> Result<Video, cosmic::Task<cosmic::Action<super::Message>>> {
+    if !tablet_mode() {
+        return open(url, &settings, None).map_err(|x| x.task);
+    }
+    // For tests: "copy" keeps the converters, "direct" leaves them out with any decoder
+    let wish = std::env::var("PLAYER_VIDEO_PATH").unwrap_or_default();
+    let mut way = if wish == "copy" {
+        Way::Converted
+    } else {
+        Way::Direct
+    };
+    loop {
+        let next = match open(url, &settings, Some((way, wish == "direct"))) {
+            Ok(video) if way == Way::Direct && is_turned(&video.pipeline()) => {
+                log::info!("the video has to be turned, so it needs the converters");
+                Way::Converted
+            }
+            Ok(video) => return Ok(video),
+            Err(failure) if failure.can_retry && way != Way::Software => {
+                if way == Way::Direct {
+                    Way::Converted
+                } else {
+                    Way::Software
+                }
+            }
+            Err(failure) => return Err(failure.task),
+        };
+        way = next;
+        log::info!("trying again: {way:?}");
+        if way == Way::Software {
+            // Until the next file, see `tablet_before_load`
+            prefer_hardware(false);
+        }
+    }
+}
+
+struct Failure {
+    task: cosmic::Task<cosmic::Action<super::Message>>,
+    /// A decoder in hardware was at work, so there are other ways
+    can_retry: bool,
+}
+
+/// Open a video, on tablets in the given way, and directly with every decoder if the flag is set
+fn open(
+    url: &url::Url,
+    settings: &VideoSettings,
+    way: Option<(Way, bool)>,
+) -> Result<Video, Failure> {
     //TODO: this code came from iced_video_player::Video::new and has been modified to stop the pipeline on error
     //TODO: remove unwraps and enable playback of files with only audio.
     gst::init().unwrap();
 
-    // On tablets a decoder in hardware can write to the sink without anything in between, see `connect_directly`. The
+    // On tablets a decoder in hardware can write to the sink without anything in between, see `Entrance`. The
     // converters that playbin adds would copy its frames, so all of them are in the sink. Subtitles may stay apart from
     // the frames.
-    let tablet = tablet_mode();
+    let tablet = way.is_some();
+    let (way, every_decoder) = way.unwrap_or((Way::Converted, false));
     let (flags, convert, caps) = if tablet {
         (
             " flags=video+audio+text+soft-volume+native-video",
             "deinterlace ! videoscale",
-            TABLET_CAPS,
+            if way == Way::Direct {
+                SHARED_CAPS
+            } else {
+                TABLET_CAPS
+            },
         )
     } else {
         (
@@ -149,8 +266,8 @@ pub fn new_video(
     pipeline.set_property("audio-filter", &audio_filter);
     let video_sink: gst::Element = pipeline.property("video-sink");
     let pad = video_sink.pads().first().cloned().unwrap();
-    let entrance = pad.dynamic_cast::<gst::GhostPad>().unwrap();
-    let bin = entrance
+    let ghost = pad.dynamic_cast::<gst::GhostPad>().unwrap();
+    let bin = ghost
         .parent_element()
         .unwrap()
         .downcast::<gst::Bin>()
@@ -158,17 +275,28 @@ pub fn new_video(
     let video_sink = bin.by_name("iced_video").unwrap();
     let video_sink = video_sink.downcast::<gst_app::AppSink>().unwrap();
 
-    let converters = entrance.target();
-    let direct = video_sink.static_pad("sink");
+    let entrance = video_sink
+        .static_pad("sink")
+        .and_then(|x| Entrance::new(ghost, x));
+    let hardware = Arc::new(AtomicBool::new(false));
+    let hardware_ref = Arc::clone(&hardware);
     pipeline.connect("element-setup", false, move |vals| {
         let Ok(elem) = vals[1].get::<gst::Element>() else {
             return None;
         };
         if tablet && is_video_decoder(&elem) {
             // Another decoder may follow if the first one cannot open the stream
-            let hardware = connect_directly(&elem);
-            let target = if hardware { &direct } else { &converters };
-            if let Err(err) = entrance.set_target(target.as_ref()) {
+            let direct = way == Way::Direct && (connect_directly(&elem) || every_decoder);
+            if direct
+                || elem
+                    .factory()
+                    .is_some_and(|x| x.klass().contains("Hardware"))
+            {
+                hardware_ref.store(true, Ordering::SeqCst);
+            }
+            if let Some(entrance) = &entrance
+                && let Err(err) = entrance.connect(direct)
+            {
                 log::warn!("failed to connect the video sink: {err}");
             }
         }
@@ -188,6 +316,7 @@ pub fn new_video(
             log::warn!("failed to open {}: {err}", url);
             // Handle codecs required before the file can play
             let mut commands = Vec::new();
+            let mut can_retry = hardware.load(Ordering::SeqCst);
             while let Some(msg) = pipeline
                 .bus()
                 .unwrap()
@@ -196,6 +325,7 @@ pub fn new_video(
                 if let gst::MessageView::Element(element) = msg.view()
                     && gst_pbutils::MissingPluginMessage::is(element)
                 {
+                    can_retry = false;
                     commands.push(Task::perform(
                         async { action::app(super::Message::MissingPlugin(msg)) },
                         |x| x,
@@ -205,15 +335,69 @@ pub fn new_video(
                 }
             }
             pipeline.set_state(gst::State::Null).unwrap();
-            Err(Task::batch(commands))
+            Err(Failure {
+                task: Task::batch(commands),
+                can_retry,
+            })
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_suspicious_audio_gap;
-    use iced_video_player::gst;
+    use super::{Entrance, is_suspicious_audio_gap};
+    use iced_video_player::{gst, gst::prelude::*};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    /// Whether a buffer passes the converters on its way to the sink. Only needs elements of the core of GStreamer.
+    fn passes_converters(change: impl Fn(&Entrance)) -> bool {
+        gst::init().unwrap();
+        let bin = gst::parse::bin_from_description(
+            "identity name=scale ! identity name=flip ! fakesink name=sink",
+            true,
+        )
+        .unwrap();
+        let seen = Arc::new(AtomicBool::new(false));
+        let seen_ref = Arc::clone(&seen);
+        let scale = bin.by_name("scale").unwrap().static_pad("sink").unwrap();
+        scale.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            seen_ref.store(true, Ordering::SeqCst);
+            gst::PadProbeReturn::Ok
+        });
+        let sink = bin.by_name("sink").unwrap().static_pad("sink").unwrap();
+        let ghost = bin.static_pad("sink").unwrap().downcast().unwrap();
+        change(&Entrance::new(ghost, sink).unwrap());
+
+        let pipeline = gst::Pipeline::new();
+        let source = gst::ElementFactory::make("fakesrc").build().unwrap();
+        pipeline.add(&source).unwrap();
+        pipeline.add(&bin).unwrap();
+        source.link(&bin).unwrap();
+        pipeline.set_state(gst::State::Paused).unwrap();
+        // Ends when the first buffer is in the sink
+        let arrived = pipeline.state(gst::ClockTime::from_seconds(5)).0;
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert_eq!(arrived, Ok(gst::StateChangeSuccess::Success));
+        seen.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn decoder_reaches_the_sink_directly() {
+        assert!(!passes_converters(|x| x.connect(true).unwrap()));
+    }
+
+    #[test]
+    fn another_decoder_gets_the_converters_back() {
+        assert!(passes_converters(|x| x.connect(false).unwrap()));
+        assert!(passes_converters(|x| {
+            x.connect(true).unwrap();
+            x.connect(true).unwrap();
+            x.connect(false).unwrap();
+        }));
+    }
 
     #[test]
     fn long_audio_gap_is_suspicious() {
