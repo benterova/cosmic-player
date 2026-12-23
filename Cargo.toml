@@ -54,7 +54,7 @@ fork = "0.7"
 default = ["mpris-server", "xdg-portal", "wgpu", "wayland"]
 xdg-portal = ["ashpd", "libcosmic/xdg-portal"]
 wgpu = ["iced_video_player/wgpu", "libcosmic/wgpu"]
-wayland = ["libcosmic/wayland"]
+wayland = ["libcosmic/wayland", "iced_video_player/wayland"]
 
 [profile.release-with-debug]
 inherits = "release"

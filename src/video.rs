@@ -3,6 +3,7 @@ use iced_video_player::{Video, gst, gst_app, gst_pbutils};
 
 use cosmic::action;
 use cosmic::app::Task;
+use cosmic::config::tablet_mode;
 
 const SUSPICIOUS_AUDIO_GAP_DURATION: gst::ClockTime = gst::ClockTime::SECOND;
 
@@ -85,8 +86,14 @@ pub fn new_video(
     //TODO: remove unwraps and enable playback of files with only audio.
     gst::init().unwrap();
 
+    // On tablets the subtitles may stay apart from the frames
+    let caps = if tablet_mode() {
+        "video/x-raw(meta:GstVideoOverlayComposition),format=NV12,pixel-aspect-ratio=1/1;video/x-raw,format=NV12,pixel-aspect-ratio=1/1"
+    } else {
+        "video/x-raw,format=NV12,pixel-aspect-ratio=1/1"
+    };
     let pipeline = format!(
-        "playbin uri=\"{}\"{} video-sink=\"videoscale ! videoconvert ! videoflip method=automatic ! appsink name=iced_video drop=true caps=video/x-raw,format=NV12,pixel-aspect-ratio=1/1\"",
+        "playbin uri=\"{}\"{} video-sink=\"videoscale ! videoconvert ! videoflip method=automatic ! appsink name=iced_video drop=true max-buffers=2 caps={caps}\"",
         url.as_str(),
         if settings.mute { " mute=true" } else { "" }
     );
@@ -107,6 +114,14 @@ pub fn new_video(
         let Ok(elem) = vals[1].get::<gst::Element>() else {
             return None;
         };
+        // Frames that can be handed to the compositor as they are
+        if tablet_mode()
+            && let Some(factory) = elem.factory()
+            && factory.name().starts_with("v4l2")
+            && elem.has_property("capture-io-mode")
+        {
+            elem.set_property_from_str("capture-io-mode", "dmabuf");
+        }
         if let Some(factory) = elem.factory()
             && factory.name() == "souphttpsrc"
         {

@@ -690,6 +690,7 @@ impl App {
                 .is_some_and(|video| video.has_video())
         {
             self.core.window.show_headerbar = !self.fullscreen && !tablet_mode();
+            self.core.window.content_container = !tablet_mode();
             self.controls = true;
             self.controls_time = Instant::now();
         } else if self.controls
@@ -1599,7 +1600,7 @@ impl App {
 
                     self.update_controls(self.dropdown_opt.is_some());
                     if tablet_mode() {
-                        self.tablet_progress();
+                        return self.tablet_progress();
                     }
                 }
             }
@@ -1808,6 +1809,10 @@ impl Application for App {
     /// Handle application events here.
     fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
         self.update_message(message)
+    }
+
+    fn style(&self) -> Option<cosmic::iced::theme::Style> {
+        self.tablet_style()
     }
 
     fn on_app_exit(&mut self) -> Option<Message> {

@@ -5,6 +5,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -19,6 +20,8 @@ use cosmic::{
     },
     theme, widget,
 };
+#[cfg(feature = "wayland")]
+use iced_video_player::Overlay;
 use iced_video_player::{Video, VideoPlayer};
 
 use crate::{
@@ -59,6 +62,8 @@ pub enum TabletMessage {
     Listed(PathBuf, Result<Vec<Entry>, String>),
     /// A decoder that is not installed
     Missing(String),
+    #[cfg(feature = "wayland")]
+    Overlay(Option<Arc<Overlay>>),
     Play(PathBuf),
     Panel(bool),
 }
@@ -90,6 +95,21 @@ pub struct Tablet {
     /// The hardware failed with this file
     software: Option<url::Url>,
     decoder: Option<(String, bool)>,
+    /// Shows videos below the window without copying their frames
+    #[cfg(feature = "wayland")]
+    overlay: OverlayState,
+    /// How the frames reached the screen, as last logged
+    path: Option<&'static str>,
+}
+
+#[cfg(feature = "wayland")]
+#[derive(Default)]
+enum OverlayState {
+    /// Asked for so many times. The window may not be there yet.
+    Asked(u8),
+    Known(Option<Arc<Overlay>>),
+    #[default]
+    None,
 }
 
 impl Default for Tablet {
@@ -110,6 +130,9 @@ impl Default for Tablet {
             last_save: Instant::now(),
             software: None,
             decoder: None,
+            #[cfg(feature = "wayland")]
+            overlay: OverlayState::default(),
+            path: None,
         }
     }
 }
@@ -154,6 +177,8 @@ impl App {
     /// Prepare the library, or leave it
     pub fn tablet_start(&mut self) {
         self.core.window.show_headerbar = false;
+        // The library draws its own background, and videos are below the window
+        self.core.window.content_container = false;
         self.core.nav_bar_set_toggled(false);
         self.tablet.places = library::places();
     }
@@ -190,8 +215,12 @@ impl App {
             .video_opt
             .as_ref()
             .and_then(|x| video::video_decoder(&x.pipeline()));
-        if let Some((name, hardware)) = &self.tablet.decoder {
-            log::info!("decoding with {name}, hardware: {hardware}");
+        self.tablet.path = None;
+        #[cfg(feature = "wayland")]
+        if let (Some(video), OverlayState::Known(overlay)) =
+            (&mut self.video_opt, &self.tablet.overlay)
+        {
+            video.set_overlay(overlay.clone());
         }
         if let (Some(position), Some(video)) = (position, &mut self.video_opt) {
             self.position = position;
@@ -247,10 +276,57 @@ impl App {
     }
 
     /// Called with each reported frame
-    pub fn tablet_progress(&mut self) {
+    pub fn tablet_progress(&mut self) -> Task<Message> {
         if self.tablet.last_save.elapsed() > SAVE_INTERVAL {
             self.remember_position();
         }
+        let Some(video) = self.video_opt.as_ref().filter(|x| x.has_video()) else {
+            return Task::none();
+        };
+        #[cfg(feature = "wayland")]
+        {
+            let asked = match self.tablet.overlay {
+                OverlayState::Known(_) => None,
+                OverlayState::Asked(times) => Some(times),
+                OverlayState::None => Some(0),
+            };
+            if let Some(asked) = asked.filter(|x| *x < 5)
+                && let Some(id) = self.core.main_window_id()
+            {
+                self.tablet.overlay = OverlayState::Asked(asked + 1);
+                return window::run(id, |x| {
+                    let copy = std::env::var("PLAYER_VIDEO_PATH").is_ok_and(|x| x == "copy");
+                    let overlay = if copy { None } else { Overlay::new(x) };
+                    action::app(Message::Tablet(TabletMessage::Overlay(
+                        overlay.map(Arc::new),
+                    )))
+                });
+            }
+        }
+        let path = if video.overlaid() { "dmabuf" } else { "copy" };
+        if self.tablet.path != Some(path) {
+            self.tablet.path = Some(path);
+            if let Some((name, hardware)) = &self.tablet.decoder {
+                log::info!("decoding with {name}, hardware: {hardware}, path: {path}");
+            }
+        }
+        Task::none()
+    }
+
+    /// Whether the video is below the window now
+    fn overlaid(&self) -> bool {
+        self.video_opt.as_ref().is_some_and(Video::overlaid)
+    }
+
+    pub fn tablet_style(&self) -> Option<cosmic::iced::theme::Style> {
+        if !cosmic::config::tablet_mode() || !self.overlaid() {
+            return None;
+        }
+        Some(cosmic::iced::theme::Style {
+            background_color: Color::TRANSPARENT,
+            text_color: Color::WHITE,
+            icon_color: Color::WHITE,
+        })
     }
 
     /// Play the next or the previous file of the folder. At the end the library comes back.
@@ -389,6 +465,13 @@ impl App {
                 self.remember_position();
                 return self.load();
             }
+            #[cfg(feature = "wayland")]
+            TabletMessage::Overlay(overlay) => {
+                if let Some(video) = &mut self.video_opt {
+                    video.set_overlay(overlay.clone());
+                }
+                self.tablet.overlay = OverlayState::Known(overlay);
+            }
             TabletMessage::HudTimeout(count) => {
                 if count == self.tablet.hud_count {
                     self.tablet.hud = None;
@@ -478,13 +561,23 @@ impl App {
     pub fn tablet_view(&self) -> Element<'_, Message> {
         widget::responsive(move |size| match &self.video_opt {
             Some(video) => self.player(video, size),
-            None => self.library(size),
+            None => widget::container(self.library(size))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .class(theme::Container::custom(|theme| widget::container::Style {
+                    background: Some(Background::Color(
+                        theme.cosmic().background(theme.transparent).base.into(),
+                    )),
+                    ..Default::default()
+                }))
+                .into(),
         })
         .into()
     }
 
     fn player<'a>(&'a self, video: &'a Video, size: Size) -> Element<'a, Message> {
         let has_video = video.has_video();
+        let overlaid = video.overlaid();
         let interval = if self.ab_repeat.is_some() {
             Duration::ZERO
         } else {
@@ -518,11 +611,13 @@ impl App {
         widget::container(stack(layers).width(Length::Fill).height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
-            .class(theme::Container::custom(|_| widget::container::Style {
-                background: Some(Background::Color(Color::BLACK)),
-                text_color: Some(Color::WHITE),
-                icon_color: Some(Color::WHITE),
-                ..Default::default()
+            .class(theme::Container::custom(move |_| {
+                widget::container::Style {
+                    background: (!overlaid).then_some(Background::Color(Color::BLACK)),
+                    text_color: Some(Color::WHITE),
+                    icon_color: Some(Color::WHITE),
+                    ..Default::default()
+                }
             }))
             .into()
     }
