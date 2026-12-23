@@ -179,6 +179,9 @@ impl App {
         self.core.window.show_headerbar = false;
         // The library draws its own background, and videos are below the window
         self.core.window.content_container = false;
+        // Frosted windows blur what is below them, and that is the video. All kinds have to go: with only some of them,
+        // a change of the theme turns the effect on for the window again.
+        self.core.set_auto_blur(Default::default());
         self.core.nav_bar_set_toggled(false);
         self.tablet.places = library::places();
     }
@@ -588,6 +591,7 @@ impl App {
         };
         let picture = VideoPlayer::new(video)
             .mouse_hidden(!self.controls)
+            .alone(!self.controls && !self.tablet.panel && self.tablet.hud.is_none())
             .on_duration_changed(Message::DurationChanged)
             .on_end_of_stream(Message::Tablet(TabletMessage::Ended))
             .on_missing_plugin(Message::MissingPlugin)
