@@ -49,6 +49,6 @@ ab-repeat-clear = A–B ismétlés törlése
 
 # XDG Metadata
 
-xdg-name = COSMIC Médialejátszó
+xdg-name = Médialejátszó
 xdg-comment = Médialejátszó a COSMIC asztali környezethez
 xdg-keywords = hang;film;zene;videó;média;lejátszó;

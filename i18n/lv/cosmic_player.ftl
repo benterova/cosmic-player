@@ -31,6 +31,6 @@ ab-repeat = A-B atkārtošana
 ab-repeat-set-a = A-B atkārtošana (A)
 ab-repeat-set-b = A-B atkārtošana (B)
 ab-repeat-clear = Notīrīt A-B atkārtošanu
-xdg-name = COSMIC multivides atskaņotājs
+xdg-name = multivides atskaņotājs
 xdg-comment = COSMIC darbvirsmas multivides atskaņotājs
 xdg-keywords = audio;filma;mūzika;skaņa;video;Audio;Film;Movie;Music;Sound;Video;

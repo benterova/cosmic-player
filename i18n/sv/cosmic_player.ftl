@@ -49,6 +49,6 @@ ab-repeat-clear = Rensa A-B-upprepning
 
 # XDG Metadata
 
-xdg-name = COSMIC Mediaspelare
+xdg-name = Mediaspelare
 xdg-comment = Mediaspelare för skrivbordsmiljön COSMIC
 xdg-keywords = Ljud;Film;Musik;Video;Media;

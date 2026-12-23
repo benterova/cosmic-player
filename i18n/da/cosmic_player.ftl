@@ -31,6 +31,6 @@ ab-repeat = A-B-gentagelse
 ab-repeat-set-a = A-B-gentagelse (A)
 ab-repeat-set-b = A-B-gentagelse (B)
 ab-repeat-clear = Ryd A-B-gentagelse
-xdg-name = COSMIC Medieafspiller
+xdg-name = Medieafspiller
 xdg-comment = Medieafspiller til COSMIC-skrivebordet
 xdg-keywords = Lyd;Film;Film;Musik;Lyd;Video;
