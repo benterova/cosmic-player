@@ -73,6 +73,32 @@ pub fn video_decoder(pipeline: &gst::Pipeline) -> Option<(String, bool)> {
         .map(|x| (x.name().to_string(), x.klass().contains("Hardware")))
 }
 
+/// Frames in dmabufs first. Without them, frames in the memory of the system.
+const TABLET_CAPS: &str = "\
+    video/x-raw(memory:DMABuf,meta:GstVideoOverlayComposition),format=DMA_DRM,drm-format=NV12,pixel-aspect-ratio=1/1;\
+    video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,pixel-aspect-ratio=1/1;\
+    video/x-raw(meta:GstVideoOverlayComposition),format=NV12,pixel-aspect-ratio=1/1;\
+    video/x-raw,format=NV12,pixel-aspect-ratio=1/1";
+
+fn is_video_decoder(element: &gst::Element) -> bool {
+    element.factory().is_some_and(|x| {
+        let klass = x.klass();
+        klass.contains("Decoder") && klass.contains("Video")
+    })
+}
+
+/// Let a decoder in hardware share its frames. If it can do that, nothing may be between it and the sink.
+fn connect_directly(decoder: &gst::Element) -> bool {
+    let shares = decoder
+        .factory()
+        .is_some_and(|x| x.name().starts_with("v4l2"))
+        && decoder.has_property("capture-io-mode");
+    if shares {
+        decoder.set_property_from_str("capture-io-mode", "dmabuf");
+    }
+    shares
+}
+
 #[derive(Debug, Default)]
 pub struct VideoSettings {
     pub mute: bool,
@@ -86,14 +112,25 @@ pub fn new_video(
     //TODO: remove unwraps and enable playback of files with only audio.
     gst::init().unwrap();
 
-    // On tablets the subtitles may stay apart from the frames
-    let caps = if tablet_mode() {
-        "video/x-raw(meta:GstVideoOverlayComposition),format=NV12,pixel-aspect-ratio=1/1;video/x-raw,format=NV12,pixel-aspect-ratio=1/1"
+    // On tablets a decoder in hardware can write to the sink without anything in between, see `connect_directly`. The
+    // converters that playbin adds would copy its frames, so all of them are in the sink. Subtitles may stay apart from
+    // the frames.
+    let tablet = tablet_mode();
+    let (flags, convert, caps) = if tablet {
+        (
+            " flags=video+audio+text+soft-volume+native-video",
+            "deinterlace ! videoscale",
+            TABLET_CAPS,
+        )
     } else {
-        "video/x-raw,format=NV12,pixel-aspect-ratio=1/1"
+        (
+            "",
+            "videoscale",
+            "video/x-raw,format=NV12,pixel-aspect-ratio=1/1",
+        )
     };
     let pipeline = format!(
-        "playbin uri=\"{}\"{} video-sink=\"videoscale ! videoconvert ! videoflip method=automatic ! appsink name=iced_video drop=true max-buffers=2 caps={caps}\"",
+        "playbin uri=\"{}\"{}{flags} video-sink=\"{convert} ! videoconvert ! videoflip method=automatic ! appsink name=iced_video drop=true max-buffers=2 caps={caps}\"",
         url.as_str(),
         if settings.mute { " mute=true" } else { "" }
     );
@@ -110,17 +147,30 @@ pub fn new_video(
         });
     suppress_suspicious_audio_gaps(&audio_filter);
     pipeline.set_property("audio-filter", &audio_filter);
-    pipeline.connect("element-setup", false, |vals| {
+    let video_sink: gst::Element = pipeline.property("video-sink");
+    let pad = video_sink.pads().first().cloned().unwrap();
+    let entrance = pad.dynamic_cast::<gst::GhostPad>().unwrap();
+    let bin = entrance
+        .parent_element()
+        .unwrap()
+        .downcast::<gst::Bin>()
+        .unwrap();
+    let video_sink = bin.by_name("iced_video").unwrap();
+    let video_sink = video_sink.downcast::<gst_app::AppSink>().unwrap();
+
+    let converters = entrance.target();
+    let direct = video_sink.static_pad("sink");
+    pipeline.connect("element-setup", false, move |vals| {
         let Ok(elem) = vals[1].get::<gst::Element>() else {
             return None;
         };
-        // Frames that can be handed to the compositor as they are
-        if tablet_mode()
-            && let Some(factory) = elem.factory()
-            && factory.name().starts_with("v4l2")
-            && elem.has_property("capture-io-mode")
-        {
-            elem.set_property_from_str("capture-io-mode", "dmabuf");
+        if tablet && is_video_decoder(&elem) {
+            // Another decoder may follow if the first one cannot open the stream
+            let hardware = connect_directly(&elem);
+            let target = if hardware { &direct } else { &converters };
+            if let Err(err) = entrance.set_target(target.as_ref()) {
+                log::warn!("failed to connect the video sink: {err}");
+            }
         }
         if let Some(factory) = elem.factory()
             && factory.name() == "souphttpsrc"
@@ -132,17 +182,6 @@ pub fn new_video(
         }
         None
     });
-    let video_sink: gst::Element = pipeline.property("video-sink");
-    let pad = video_sink.pads().first().cloned().unwrap();
-    let pad = pad.dynamic_cast::<gst::GhostPad>().unwrap();
-    let bin = pad
-        .parent_element()
-        .unwrap()
-        .downcast::<gst::Bin>()
-        .unwrap();
-    let video_sink = bin.by_name("iced_video").unwrap();
-    let video_sink = video_sink.downcast::<gst_app::AppSink>().unwrap();
-
     match Video::from_gst_pipeline(pipeline.clone(), video_sink, None) {
         Ok(ok) => Ok(ok),
         Err(err) => {
