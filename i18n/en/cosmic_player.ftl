@@ -48,6 +48,20 @@ ab-repeat-clear = Clear A-B Repeat
 
 # XDG Metadata
 
-xdg-name = COSMIC Media Player
+xdg-name = Media Player
 xdg-comment = Media player for the COSMIC desktop
 xdg-keywords = Audio;Film;Movie;Music;Sound;Video;
+
+# Tablet layout
+player = Media Player
+continue = Continue
+folders = Folders
+no-folders = No folder with media was found. Insert a memory card or open a file.
+empty-folder = There is no video or music in this folder.
+cannot-play = "{ $name }" cannot be played.
+watched = Watched
+time-left = { $time } left
+skip-seconds = { $seconds } s
+speed = Speed
+hardware-decoding = Hardware decoding
+missing-decoder = A decoder is not installed: { $name }

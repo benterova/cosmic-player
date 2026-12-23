@@ -774,7 +774,7 @@ dependencies = [
 [[package]]
 name = "build_helpers"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "cfg_aliases",
 ]
@@ -1124,7 +1124,7 @@ dependencies = [
 [[package]]
 name = "cosmic-config"
 version = "1.0.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "atomicwrites",
  "cosmic-config-derive",
@@ -1145,7 +1145,7 @@ dependencies = [
 [[package]]
 name = "cosmic-config-derive"
 version = "1.0.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -1168,7 +1168,7 @@ dependencies = [
 [[package]]
 name = "cosmic-launch"
 version = "0.1.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "bstr",
  "cosmic-settings-config",
@@ -1210,6 +1210,7 @@ dependencies = [
  "url",
  "vergen",
  "xdgen",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -1274,7 +1275,7 @@ dependencies = [
 [[package]]
 name = "cosmic-theme"
 version = "1.0.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "almost",
  "configparser",
@@ -2793,7 +2794,7 @@ dependencies = [
 [[package]]
 name = "iced"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "build_helpers",
  "dnd",
@@ -2815,7 +2816,7 @@ dependencies = [
 [[package]]
 name = "iced_accessibility"
 version = "0.1.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2824,7 +2825,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "bitflags 2.13.2",
  "build_helpers",
@@ -2850,7 +2851,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "iced_core",
  "iced_futures",
@@ -2860,7 +2861,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "futures",
  "iced_core",
@@ -2874,7 +2875,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -2895,7 +2896,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -2904,7 +2905,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "iced_graphics",
  "iced_tiny_skia",
@@ -2916,7 +2917,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "build_helpers",
  "bytes",
@@ -2932,7 +2933,7 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -2949,13 +2950,13 @@ dependencies = [
 [[package]]
 name = "iced_video_player"
 version = "0.6.0"
-source = "git+https://github.com/wash2/iced_video_player.git?branch=iced-rebase#2e82b6b08d1751924b7b21b8c56683cdbc57bc33"
 dependencies = [
  "glib",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-base",
  "gstreamer-pbutils",
+ "gstreamer-video",
  "html-escape",
  "iced_wgpu",
  "libcosmic",
@@ -2967,7 +2968,7 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "as-raw-xcb-connection",
  "bitflags 2.13.2",
@@ -2999,7 +3000,7 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.14.2"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "build_helpers",
  "cosmic-client-toolkit",
@@ -3018,7 +3019,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "build_helpers",
  "cosmic-client-toolkit",
@@ -3678,7 +3679,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "libcosmic"
 version = "1.0.0"
-source = "git+https://github.com/pop-os/libcosmic.git#be7937d5c2495d002311709d0e68c3f8f845265a"
+source = "git+https://github.com/pop-os/libcosmic.git#42eb52a12af98917fccdbdb07c8c6667ace4c375"
 dependencies = [
  "apply",
  "ashpd 0.14.3",

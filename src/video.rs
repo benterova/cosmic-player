@@ -38,6 +38,40 @@ fn suppress_suspicious_audio_gaps(audio_filter: &gst::Element) {
     });
 }
 
+/// Let decoders in hardware win over those in software, or keep them out. Software remains the fallback of `playbin`
+/// if a decoder in hardware cannot open the stream.
+pub fn prefer_hardware(on: bool) {
+    if gst::init().is_err() {
+        return;
+    }
+    let decoders = gst::ElementFactory::factories_with_type(
+        gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
+        gst::Rank::NONE,
+    );
+    for factory in decoders.iter().filter(|x| x.klass().contains("Hardware")) {
+        factory.set_rank(if on {
+            gst::Rank::PRIMARY + 10
+        } else {
+            gst::Rank::NONE
+        });
+        log::info!("{}: {:?}", factory.name(), factory.rank());
+    }
+}
+
+/// Name of the element that decodes the video, and whether it is hardware
+pub fn video_decoder(pipeline: &gst::Pipeline) -> Option<(String, bool)> {
+    pipeline
+        .iterate_recurse()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.factory())
+        .find(|x| {
+            let klass = x.klass();
+            klass.contains("Decoder") && klass.contains("Video")
+        })
+        .map(|x| (x.name().to_string(), x.klass().contains("Hardware")))
+}
+
 #[derive(Debug, Default)]
 pub struct VideoSettings {
     pub mute: bool,
@@ -130,9 +164,9 @@ mod tests {
     #[test]
     fn long_audio_gap_is_suspicious() {
         assert!(is_suspicious_audio_gap(Some(gst::ClockTime::SECOND)));
-        assert!(is_suspicious_audio_gap(Some(
-            gst::ClockTime::from_seconds(3)
-        )));
+        assert!(is_suspicious_audio_gap(Some(gst::ClockTime::from_seconds(
+            3
+        ))));
     }
 
     #[test]

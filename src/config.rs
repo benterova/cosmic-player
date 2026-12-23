@@ -30,12 +30,15 @@ impl AppTheme {
 #[serde(default)]
 pub struct Config {
     pub app_theme: AppTheme,
+    /// Let the video hardware decode, if it can
+    pub hardware_decoding: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             app_theme: AppTheme::System,
+            hardware_decoding: true,
         }
     }
 }
@@ -57,6 +60,8 @@ pub struct ConfigState {
     pub recent_files: VecDeque<url::Url>,
     pub recent_projects: VecDeque<PathBuf>,
     pub player_state: PlayerState,
+    /// Where playback stopped
+    pub seen: VecDeque<crate::library::Seen>,
 }
 
 impl Default for ConfigState {
@@ -67,6 +72,7 @@ impl Default for ConfigState {
             player_state: PlayerState {
                 repeat: RepeatState::Disabled,
             },
+            seen: VecDeque::new(),
         }
     }
 }

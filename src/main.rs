@@ -3,6 +3,7 @@
 
 use cosmic::app::{Core, Settings, Task};
 use cosmic::command::set_theme;
+use cosmic::config::tablet_mode;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::event::{self, Event};
 use cosmic::iced::keyboard::key::Physical;
@@ -31,12 +32,16 @@ use crate::project::ProjectNode;
 
 mod argparse;
 mod config;
+mod gestures;
 mod key_bind;
+mod levels;
+mod library;
 mod localize;
 mod menu;
 #[cfg(feature = "mpris-server")]
 mod mpris;
 mod project;
+mod tablet;
 mod thumbnail;
 mod video;
 #[cfg(feature = "xdg-portal")]
@@ -112,7 +117,7 @@ mod tests {
 /// Runs application with these settings
 #[rustfmt::skip]
 fn main() -> Result<(), Box<dyn Error>> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,cosmic_player::tablet=info")).init();
 
     let args = argparse::parse();
 
@@ -347,6 +352,7 @@ pub enum Message {
     ControlsHoverEnter,
     ControlsHoverExit,
     SystemThemeModeChange(cosmic_theme::ThemeMode),
+    Tablet(tablet::TabletMessage),
     WindowClose,
 }
 
@@ -377,12 +383,16 @@ pub struct App {
     current_text: Option<i32>,
     ab_repeat: Option<(Option<f64>, Option<f64>)>,
     playback_speed: f64,
+    tablet: tablet::Tablet,
     #[cfg(feature = "xdg-portal")]
     inhibit: tokio::sync::watch::Sender<bool>,
 }
 
 impl App {
     fn close(&mut self) -> bool {
+        if tablet_mode() {
+            self.remember_position();
+        }
         self.album_art_opt = None;
         //TODO: drop does not work well
         let was_open = if let Some(mut video) = self.video_opt.take() {
@@ -421,6 +431,9 @@ impl App {
         };
 
         log::info!("Loading {}", url);
+        if tablet_mode() {
+            self.tablet_before_load();
+        }
 
         // Add to recent files, ensuring only one entry
         self.flags.config_state.recent_files.retain(|x| x != &url);
@@ -430,6 +443,7 @@ impl App {
 
         let video = match video::new_video(&url, video::VideoSettings::default()) {
             Ok(ok) => ok,
+            Err(err) if tablet_mode() => return Task::batch([err, self.tablet_load_failed()]),
             Err(err) => return err,
         };
 
@@ -495,6 +509,9 @@ impl App {
             if let Some(video) = &mut self.video_opt {
                 Self::apply_speed(video, self.playback_speed);
             }
+        }
+        if tablet_mode() {
+            return Task::batch([self.update_title(), self.tablet_loaded()]);
         }
         self.update_title()
     }
@@ -645,6 +662,17 @@ impl App {
         entity.data(node);
     }
 
+    fn save_config(&self) {
+        match cosmic_config::Config::new(Self::APP_ID, CONFIG_VERSION) {
+            Ok(handler) => {
+                if let Err(err) = self.flags.config.write_entry(&handler) {
+                    log::error!("failed to save config: {}", err);
+                }
+            }
+            Err(err) => log::error!("failed to create config handler: {}", err),
+        }
+    }
+
     fn save_config_state(&mut self) {
         if let Some(ref config_state_handler) = self.flags.config_state_handler
             && let Err(err) = self.flags.config_state.write_entry(config_state_handler)
@@ -661,10 +689,17 @@ impl App {
                 .as_ref()
                 .is_some_and(|video| video.has_video())
         {
-            self.core.window.show_headerbar = !self.fullscreen;
+            self.core.window.show_headerbar = !self.fullscreen && !tablet_mode();
             self.controls = true;
             self.controls_time = Instant::now();
-        } else if self.controls && self.controls_time.elapsed() > CONTROLS_TIMEOUT {
+        } else if self.controls
+            && self.controls_time.elapsed()
+                > if tablet_mode() {
+                    tablet::CONTROLS_TIMEOUT
+                } else {
+                    CONTROLS_TIMEOUT
+                }
+        {
             self.core.window.show_headerbar = false;
             self.controls = false;
         }
@@ -897,172 +932,10 @@ impl App {
     }
 }
 
-/// Implement [`cosmic::Application`] to integrate with COSMIC.
-impl Application for App {
-    /// Default async executor to use with the app.
-    type Executor = executor::Default;
-
-    /// Argument received [`cosmic::Application::new`].
-    type Flags = Flags;
-
-    /// Message type specific to our [`App`].
-    type Message = Message;
-
-    /// The unique application ID to supply to the window manager.
-    const APP_ID: &'static str = "com.system76.CosmicPlayer";
-
-    fn core(&self) -> &Core {
-        &self.core
-    }
-
-    fn core_mut(&mut self) -> &mut Core {
-        &mut self.core
-    }
-
-    /// Creates the application, and optionally emits command on initialize.
-    fn init(mut core: Core, flags: Self::Flags) -> (Self, Task<Self::Message>) {
-        core.window.border_padding = Some(0);
-
-        #[cfg(feature = "xdg-portal")]
-        let inhibit = {
-            let (tx, rx) = tokio::sync::watch::channel(false);
-            std::mem::drop(tokio::spawn(crate::xdg_portals::inhibit(rx)));
-            tx
-        };
-
-        let mut app = App {
-            core,
-            flags,
-            album_art_opt: None,
-            controls: true,
-            controls_time: Instant::now(),
-            controls_hovered: false,
-            dropdown_opt: None,
-            fullscreen: false,
-            key_binds: key_binds(),
-            mpris_meta: MprisMeta::default(),
-            mpris_opt: None,
-            nav_model: nav_bar::Model::builder().build(),
-            projects: Vec::new(),
-            video_opt: None,
-            position: 0.0,
-            duration: 0.0,
-            dragging: false,
-            paused_on_scrub: false,
-            audio_codes: Vec::new(),
-            audio_tags: Vec::new(),
-            current_audio: -1,
-            text_codes: Vec::new(),
-            current_text: None,
-            ab_repeat: None,
-            playback_speed: 1.0,
-            #[cfg(feature = "xdg-portal")]
-            inhibit,
-        };
-
-        // Do not show nav bar by default. Will be opened by open_project if needed
-        app.core.nav_bar_set_toggled(false);
-        //TODO: handle command line arguments that are folders?
-
-        // Add button to open a project
-        //TODO: remove and show this based on open projects?
-        app.nav_model
-            .insert()
-            .icon(widget::icon::from_name("folder-open-symbolic").size(16))
-            .text(fl!("open-folder"));
-
-        // TODO: This is kind of ugly and may be handled better in Arguments
-        let maybe_path = app
-            .flags
-            .url_opt
-            .as_ref()
-            .and_then(|url| url.to_file_path().ok());
-        let command = match (app.flags.urls.take(), maybe_path) {
-            (Some(urls), _) => {
-                cosmic::task::message(cosmic::action::app(Message::MultipleLoad(urls)))
-            }
-            (None, Some(path)) if path.is_dir() => {
-                cosmic::task::message(cosmic::action::app(Message::FolderLoad(path)))
-            }
-            _ => app.load(),
-        };
-        (app, command)
-    }
-
-    fn nav_model(&self) -> Option<&nav_bar::Model> {
-        Some(&self.nav_model)
-    }
-
-    fn on_escape(&mut self) -> Task<Self::Message> {
-        if self.fullscreen {
-            self.update(Message::Fullscreen)
-        } else {
-            Task::none()
-        }
-    }
-
-    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
-        // Toggle open state and get clone of node data
-        let node_opt = match self.nav_model.data_mut::<ProjectNode>(id) {
-            Some(node) => {
-                node.flip_open();
-                Some(node.clone())
-            }
-            None => None,
-        };
-
-        match node_opt {
-            Some(node) => {
-                // Update icon
-                if let Some(icon) = node.icon(16) {
-                    self.nav_model.icon_set(id, icon);
-                } else {
-                    self.nav_model.icon_remove(id);
-                }
-
-                match node {
-                    ProjectNode::Folder { path, open, .. } => {
-                        let position = self.nav_model.position(id).unwrap_or(0);
-                        let indent = self.nav_model.indent(id).unwrap_or(0);
-                        if open {
-                            // Open folder
-                            self.open_folder(path, position + 1, indent + 1);
-                        } else {
-                            // Close folder
-                            while let Some(child_id) = self.nav_model.entity_at(position + 1) {
-                                if self.nav_model.indent(child_id).unwrap_or(0) > indent {
-                                    self.nav_model.remove(child_id);
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-
-                        // Prevent nav bar from closing when selecting a
-                        // folder in condensed mode.
-                        self.core_mut().nav_bar_set_toggled(true);
-
-                        Task::none()
-                    }
-                    ProjectNode::File { path, .. } => match url::Url::from_file_path(&path) {
-                        Ok(url) => self.update(Message::FileLoad(url)),
-                        Err(()) => {
-                            log::warn!("failed to convert {:?} to url", path);
-                            Task::none()
-                        }
-                    },
-                }
-            }
-            None => {
-                // Open folder
-                self.update(Message::FolderOpen)
-            }
-        }
-    }
-
-    /// Handle application events here.
-    fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
+impl App {
+    fn update_message(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Tablet(message) => return self.update_tablet(message),
             Message::Config(config) => {
                 if config != self.flags.config {
                     log::info!("update config");
@@ -1089,6 +962,10 @@ impl Application for App {
                 self.close();
             }
             Message::FileLoad(url) => {
+                if tablet_mode() {
+                    // This keeps the place in the file before
+                    self.close();
+                }
                 self.flags.url_opt = Some(url);
                 self.ab_repeat = None;
                 return self.load();
@@ -1155,6 +1032,9 @@ impl Application for App {
                 }
             }
             Message::FolderLoad(path) => {
+                if tablet_mode() {
+                    return self.update_tablet(tablet::TabletMessage::Folder(Some(path)));
+                }
                 self.open_project(path);
             }
             Message::FolderOpen => {
@@ -1195,6 +1075,14 @@ impl Application for App {
             }
             Message::MultipleLoad(urls) => {
                 log::trace!("Loading multiple URLs: {urls:?}");
+                if tablet_mode() {
+                    let mut files: Vec<_> =
+                        urls.iter().filter_map(|x| x.to_file_path().ok()).collect();
+                    if files.len() == 1 && files[0].is_dir() {
+                        return self.update(Message::FolderLoad(files.remove(0)));
+                    }
+                    return self.tablet_play_all(files);
+                }
                 let paths: Vec<_> = urls
                     .into_iter()
                     .flat_map(|url| url.to_file_path())
@@ -1235,6 +1123,9 @@ impl Application for App {
                 }
             }
             Message::Key(modifiers, physical, key) => {
+                if tablet_mode() && tablet::is_back(&key, modifiers) {
+                    return self.update_tablet(tablet::TabletMessage::Back);
+                }
                 for (key_bind, action) in self.key_binds.iter() {
                     if key_bind.matches(modifiers, &key, Some(&physical)) {
                         return self.update(action.message());
@@ -1292,6 +1183,9 @@ impl Application for App {
                     video.set_paused(pause);
                     self.update_controls(true);
                     if pause {
+                        if tablet_mode() {
+                            self.remember_position();
+                        }
                         self.allow_idle();
                     } else {
                         self.inhibit_idle();
@@ -1352,17 +1246,41 @@ impl Application for App {
                     }
                 }
             }
+            Message::Seek(secs) if tablet_mode() => {
+                if let Some(video) = &mut self.video_opt {
+                    if !self.dragging {
+                        self.dragging = true;
+                        self.paused_on_scrub = video.paused();
+                        video.set_paused(true);
+                    }
+                    self.position = secs;
+                    // Every jump costs the decoder a lot, so skip most of them and take the nearest key frame
+                    if self.tablet.last_seek.elapsed() > tablet::SEEK_INTERVAL {
+                        self.tablet.last_seek = Instant::now();
+                        let target = Duration::try_from_secs_f64(secs).unwrap_or_default();
+                        if let Err(err) = video.seek(target, false) {
+                            log::warn!("failed to seek: {err}");
+                        }
+                    }
+                    self.update_controls(true);
+                }
+            }
             Message::Seek(secs) => {
                 //TODO: cleanest way to close dropdowns
                 self.dropdown_opt = None;
 
                 if let Some(video) = &mut self.video_opt {
+                    // The first change pauses, so ask only once whether it was paused before
+                    if !self.dragging {
+                        self.paused_on_scrub = video.paused();
+                    }
                     self.dragging = true;
                     self.position = secs;
-                    self.paused_on_scrub = video.paused();
                     video.set_paused(true);
                     let duration = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(duration, true).expect("seek");
+                    video
+                        .seek(duration, true)
+                        .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                     self.update_controls(true);
                 }
             }
@@ -1371,7 +1289,9 @@ impl Application for App {
                     self.position =
                         (video.position().as_secs_f64() + secs).clamp(0.0, self.duration);
                     let target = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(target, true).expect("seek");
+                    video
+                        .seek(target, true)
+                        .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                 }
             }
             Message::SeekRelease => {
@@ -1381,12 +1301,15 @@ impl Application for App {
                 if let Some(video) = &mut self.video_opt {
                     self.dragging = false;
                     let duration = Duration::try_from_secs_f64(self.position).unwrap_or_default();
-                    video.seek(duration, true).expect("seek");
+                    video
+                        .seek(duration, true)
+                        .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                     video.set_paused(self.paused_on_scrub);
                     self.update_controls(true);
                 }
             }
 
+            Message::PlayPrev if tablet_mode() => return self.tablet_step(-1),
             Message::PlayPrev => {
                 if self.flags.config_state.player_state.repeat == RepeatState::Track {
                     return Task::none();
@@ -1406,7 +1329,9 @@ impl Application for App {
                     self.position = video.position().as_secs_f64();
 
                     if self.position > 3.0 {
-                        video.seek(0, false).expect("seek");
+                        video
+                            .seek(0, false)
+                            .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                     } else {
                         if self.nav_model.activate_position(curr_position - 1) {
                             let curr_id = self.nav_model.active();
@@ -1430,12 +1355,21 @@ impl Application for App {
                             }
                         } else {
                             // first file
-                            video.seek(0, false).expect("seek");
+                            video
+                                .seek(0, false)
+                                .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                         }
                     }
                 }
             }
 
+            Message::PlayNext if tablet_mode() => {
+                // The end of a file that repeats arrives here, too
+                if self.flags.config_state.player_state.repeat == RepeatState::Track {
+                    return Task::none();
+                }
+                return self.tablet_step(1);
+            }
             Message::PlayNext => {
                 // TODO: known limitations:
                 // 1) if the user collapses the folder entry while a song is playing,
@@ -1522,7 +1456,9 @@ impl Application for App {
                     let target = current.saturating_sub(frame_duration + Duration::from_millis(1));
 
                     self.position = target.as_secs_f64().clamp(0.0, self.duration);
-                    video.seek(target, true).expect("seek");
+                    video
+                        .seek(target, true)
+                        .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                     self.update_controls(true);
                 }
             }
@@ -1565,7 +1501,7 @@ impl Application for App {
                     if let Some(video) = &mut self.video_opt {
                         video
                             .seek(Duration::from_secs_f64(target), true)
-                            .expect("seek");
+                            .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                     }
                 } else {
                     println!(
@@ -1575,6 +1511,13 @@ impl Application for App {
                 }
             }
 
+            Message::MissingPlugin(element) if tablet_mode() => {
+                // Nothing on a tablet installs codecs on demand. What can be played goes on.
+                if let Ok(missing) = gst_pbutils::MissingPluginMessage::parse(&element) {
+                    let description = missing.description().to_string();
+                    return self.update_tablet(tablet::TabletMessage::Missing(description));
+                }
+            }
             Message::MissingPlugin(element) => {
                 if let Some(video) = &mut self.video_opt {
                     video.set_paused(true);
@@ -1655,6 +1598,9 @@ impl Application for App {
                     }
 
                     self.update_controls(self.dropdown_opt.is_some());
+                    if tablet_mode() {
+                        self.tablet_progress();
+                    }
                 }
             }
             Message::Reload => {
@@ -1679,10 +1625,196 @@ impl Application for App {
                 return self.update_config();
             }
             Message::WindowClose => {
+                if tablet_mode() {
+                    self.remember_position();
+                }
                 process::exit(0);
             }
         }
         Task::none()
+    }
+}
+
+/// Implement [`cosmic::Application`] to integrate with COSMIC.
+impl Application for App {
+    /// Default async executor to use with the app.
+    type Executor = executor::Default;
+
+    /// Argument received [`cosmic::Application::new`].
+    type Flags = Flags;
+
+    /// Message type specific to our [`App`].
+    type Message = Message;
+
+    /// The unique application ID to supply to the window manager.
+    const APP_ID: &'static str = "com.system76.CosmicPlayer";
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    /// Creates the application, and optionally emits command on initialize.
+    fn init(mut core: Core, flags: Self::Flags) -> (Self, Task<Self::Message>) {
+        core.window.border_padding = Some(0);
+
+        #[cfg(feature = "xdg-portal")]
+        let inhibit = {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            std::mem::drop(tokio::spawn(crate::xdg_portals::inhibit(rx)));
+            tx
+        };
+
+        let mut app = App {
+            core,
+            flags,
+            album_art_opt: None,
+            controls: true,
+            controls_time: Instant::now(),
+            controls_hovered: false,
+            dropdown_opt: None,
+            fullscreen: false,
+            key_binds: key_binds(),
+            mpris_meta: MprisMeta::default(),
+            mpris_opt: None,
+            nav_model: nav_bar::Model::builder().build(),
+            projects: Vec::new(),
+            video_opt: None,
+            position: 0.0,
+            duration: 0.0,
+            dragging: false,
+            paused_on_scrub: false,
+            audio_codes: Vec::new(),
+            audio_tags: Vec::new(),
+            current_audio: -1,
+            text_codes: Vec::new(),
+            current_text: None,
+            ab_repeat: None,
+            playback_speed: 1.0,
+            tablet: tablet::Tablet::default(),
+            #[cfg(feature = "xdg-portal")]
+            inhibit,
+        };
+
+        // Do not show nav bar by default. Will be opened by open_project if needed
+        app.core.nav_bar_set_toggled(false);
+        //TODO: handle command line arguments that are folders?
+        if tablet_mode() {
+            app.tablet_start();
+        }
+
+        // Add button to open a project
+        //TODO: remove and show this based on open projects?
+        app.nav_model
+            .insert()
+            .icon(widget::icon::from_name("folder-open-symbolic").size(16))
+            .text(fl!("open-folder"));
+
+        // TODO: This is kind of ugly and may be handled better in Arguments
+        let maybe_path = app
+            .flags
+            .url_opt
+            .as_ref()
+            .and_then(|url| url.to_file_path().ok());
+        let command = match (app.flags.urls.take(), maybe_path) {
+            (Some(urls), _) => {
+                cosmic::task::message(cosmic::action::app(Message::MultipleLoad(urls)))
+            }
+            (None, Some(path)) if path.is_dir() => {
+                cosmic::task::message(cosmic::action::app(Message::FolderLoad(path)))
+            }
+            _ => app.load(),
+        };
+        (app, command)
+    }
+
+    fn nav_model(&self) -> Option<&nav_bar::Model> {
+        if tablet_mode() {
+            return None;
+        }
+        Some(&self.nav_model)
+    }
+
+    fn on_escape(&mut self) -> Task<Self::Message> {
+        if self.fullscreen {
+            self.update(Message::Fullscreen)
+        } else {
+            Task::none()
+        }
+    }
+
+    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
+        // Toggle open state and get clone of node data
+        let node_opt = match self.nav_model.data_mut::<ProjectNode>(id) {
+            Some(node) => {
+                node.flip_open();
+                Some(node.clone())
+            }
+            None => None,
+        };
+
+        match node_opt {
+            Some(node) => {
+                // Update icon
+                if let Some(icon) = node.icon(16) {
+                    self.nav_model.icon_set(id, icon);
+                } else {
+                    self.nav_model.icon_remove(id);
+                }
+
+                match node {
+                    ProjectNode::Folder { path, open, .. } => {
+                        let position = self.nav_model.position(id).unwrap_or(0);
+                        let indent = self.nav_model.indent(id).unwrap_or(0);
+                        if open {
+                            // Open folder
+                            self.open_folder(path, position + 1, indent + 1);
+                        } else {
+                            // Close folder
+                            while let Some(child_id) = self.nav_model.entity_at(position + 1) {
+                                if self.nav_model.indent(child_id).unwrap_or(0) > indent {
+                                    self.nav_model.remove(child_id);
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+
+                        // Prevent nav bar from closing when selecting a
+                        // folder in condensed mode.
+                        self.core_mut().nav_bar_set_toggled(true);
+
+                        Task::none()
+                    }
+                    ProjectNode::File { path, .. } => match url::Url::from_file_path(&path) {
+                        Ok(url) => self.update(Message::FileLoad(url)),
+                        Err(()) => {
+                            log::warn!("failed to convert {:?} to url", path);
+                            Task::none()
+                        }
+                    },
+                }
+            }
+            None => {
+                // Open folder
+                self.update(Message::FolderOpen)
+            }
+        }
+    }
+
+    /// Handle application events here.
+    fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
+        self.update_message(message)
+    }
+
+    fn on_app_exit(&mut self) -> Option<Message> {
+        if tablet_mode() {
+            self.remember_position();
+        }
+        None
     }
 
     fn header_start(&self) -> Vec<Element<'_, Self::Message>> {
@@ -1698,6 +1830,9 @@ impl Application for App {
 
     /// Creates a view after each update.
     fn view(&self) -> Element<'_, Self::Message> {
+        if tablet_mode() {
+            return self.tablet_view();
+        }
         let theme = theme::active();
         let cosmic_theme::Spacing {
             space_xxs,
