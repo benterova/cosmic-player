@@ -99,7 +99,7 @@ pub struct Tablet {
     #[cfg(feature = "wayland")]
     overlay: OverlayState,
     /// How the frames reached the screen, as last logged
-    path: Option<&'static str>,
+    path: Option<String>,
 }
 
 #[cfg(feature = "wayland")]
@@ -303,12 +303,15 @@ impl App {
                 });
             }
         }
-        let path = if video.overlaid() { "dmabuf" } else { "copy" };
-        if self.tablet.path != Some(path) {
-            self.tablet.path = Some(path);
+        let path = match video.copy_reason() {
+            Some(reason) => format!("copy ({reason})"),
+            None => "dmabuf".into(),
+        };
+        if self.tablet.path.as_ref() != Some(&path) {
             if let Some((name, hardware)) = &self.tablet.decoder {
                 log::info!("decoding with {name}, hardware: {hardware}, path: {path}");
             }
+            self.tablet.path = Some(path);
         }
         Task::none()
     }
