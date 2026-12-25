@@ -1037,8 +1037,7 @@ impl App {
                     }
                     Some(BusEvent::EndOfStream) => return self.update_message(Message::PlayNext),
                     Some(BusEvent::Error(err)) if tablet_mode() => {
-                        return self
-                            .update_tablet(tablet::TabletMessage::Error(err.to_string()));
+                        return self.update_tablet(tablet::TabletMessage::Error(err.to_string()));
                     }
                     Some(BusEvent::Hidden) if tablet_mode() => {
                         log::info!("nobody sees the video, so it is paused");

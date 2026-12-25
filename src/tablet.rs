@@ -320,7 +320,10 @@ impl App {
             return Task::none();
         };
         if video.turn_failed() {
-            log::warn!("the compositor cannot turn this video: {:?}", video.copy_reason());
+            log::warn!(
+                "the compositor cannot turn this video: {:?}",
+                video.copy_reason()
+            );
             self.tablet.not_turned = self.flags.url_opt.clone();
             self.remember_position();
             return self.load();

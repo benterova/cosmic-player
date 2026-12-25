@@ -200,10 +200,7 @@ pub struct VideoSettings {
 }
 
 /// Open a file. This takes a moment, and seconds if a decoder does not work. The error lists missing plugins.
-pub fn new_video(
-    url: &url::Url,
-    settings: VideoSettings,
-) -> Result<Video, Vec<gst::Message>> {
+pub fn new_video(url: &url::Url, settings: VideoSettings) -> Result<Video, Vec<gst::Message>> {
     if let Some(hardware) = settings.hardware {
         prefer_hardware(hardware);
     }
@@ -219,9 +216,7 @@ pub fn new_video(
     };
     loop {
         let next = match open(url, &settings, Some((way, wish == "direct"))) {
-            Ok(video)
-                if way == Way::Direct && is_turned(&video.pipeline()) && !video.turned() =>
-            {
+            Ok(video) if way == Way::Direct && is_turned(&video.pipeline()) && !video.turned() => {
                 log::info!("the video has to be turned, so it needs the converters");
                 Way::Converted
             }
@@ -326,10 +321,7 @@ fn open(
             return None;
         };
         if tablet && is_video_decoder(&elem) {
-            if elem
-                .factory()
-                .is_some_and(|x| x.name().starts_with("v4l2"))
-            {
+            if elem.factory().is_some_and(|x| x.name().starts_with("v4l2")) {
                 refuse_deep_colors(&elem);
             }
             // Another decoder may follow if the first one cannot open the stream
@@ -357,12 +349,7 @@ fn open(
         }
         None
     });
-    match Video::with_options(
-        pipeline.clone(),
-        video_sink,
-        None,
-        settings.options.clone(),
-    ) {
+    match Video::with_options(pipeline.clone(), video_sink, None, settings.options.clone()) {
         // The decoder took the stream, but there is still no picture
         Ok(video)
             if hardware.load(Ordering::SeqCst)
