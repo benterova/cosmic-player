@@ -152,6 +152,33 @@ fn is_video_decoder(element: &gst::Element) -> bool {
     })
 }
 
+/// Whether a stream has more than 8 bits for each color. The decoder of the tablet claims these, but gives no picture.
+fn is_deep(caps: &gst::CapsRef) -> bool {
+    caps.iter().any(|x| {
+        x.get::<u32>("bit-depth-luma").is_ok_and(|x| x > 8)
+            || x.get::<&str>("profile")
+                .is_ok_and(|x| x.starts_with("main-10") || x.starts_with("high-10"))
+    })
+}
+
+/// Make a decoder say that it cannot take streams with more than 8 bits, so that `playbin` takes the next one
+fn refuse_deep_colors(decoder: &gst::Element) {
+    let Some(pad) = decoder.static_pad("sink") else {
+        return;
+    };
+    pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
+        if let Some(query) = info.query_mut()
+            && let gst::QueryViewMut::AcceptCaps(query) = query.view_mut()
+            && is_deep(query.caps())
+        {
+            log::info!("the hardware does not decode {}", query.caps());
+            query.set_result(false);
+            return gst::PadProbeReturn::Handled;
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
 /// Let a decoder in hardware share its frames. If it can do that, nothing may be between it and the sink.
 fn connect_directly(decoder: &gst::Element) -> bool {
     let shares = decoder
@@ -191,7 +218,7 @@ pub fn new_video(
             }
             Ok(video) => return Ok(video),
             Err(failure) if failure.can_retry && way != Way::Software => {
-                if way == Way::Direct {
+                if way == Way::Direct && !failure.no_picture {
                     Way::Converted
                 } else {
                     Way::Software
@@ -212,6 +239,8 @@ struct Failure {
     task: cosmic::Task<cosmic::Action<super::Message>>,
     /// A decoder in hardware was at work, so there are other ways
     can_retry: bool,
+    /// The hardware took the stream without a word, so it will do that again
+    no_picture: bool,
 }
 
 /// Open a video, on tablets in the given way, and directly with every decoder if the flag is set
@@ -285,6 +314,12 @@ fn open(
             return None;
         };
         if tablet && is_video_decoder(&elem) {
+            if elem
+                .factory()
+                .is_some_and(|x| x.name().starts_with("v4l2"))
+            {
+                refuse_deep_colors(&elem);
+            }
             // Another decoder may follow if the first one cannot open the stream
             let direct = way == Way::Direct && (connect_directly(&elem) || every_decoder);
             if direct
@@ -311,6 +346,19 @@ fn open(
         None
     });
     match Video::from_gst_pipeline(pipeline.clone(), video_sink, None) {
+        // The decoder took the stream, but there is still no picture
+        Ok(video)
+            if hardware.load(Ordering::SeqCst)
+                && !video.has_video()
+                && pipeline.state(gst::ClockTime::ZERO).0 == Ok(gst::StateChangeSuccess::Async) =>
+        {
+            log::warn!("the hardware gives no picture for {url}");
+            Err(Failure {
+                task: Task::none(),
+                can_retry: true,
+                no_picture: true,
+            })
+        }
         Ok(ok) => Ok(ok),
         Err(err) => {
             log::warn!("failed to open {}: {err}", url);
@@ -338,6 +386,7 @@ fn open(
             Err(Failure {
                 task: Task::batch(commands),
                 can_retry,
+                no_picture: false,
             })
         }
     }
@@ -345,7 +394,7 @@ fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::{Entrance, is_suspicious_audio_gap};
+    use super::{Entrance, is_deep, is_suspicious_audio_gap, refuse_deep_colors};
     use iced_video_player::{gst, gst::prelude::*};
     use std::sync::{
         Arc,
@@ -397,6 +446,29 @@ mod tests {
             x.connect(true).unwrap();
             x.connect(false).unwrap();
         }));
+    }
+
+    #[test]
+    fn streams_with_ten_bits_are_refused() {
+        gst::init().unwrap();
+        let caps = |x: &str| x.parse::<gst::Caps>().unwrap();
+        let deep = [
+            caps("video/x-h265,profile=main-10"),
+            caps("video/x-h265,profile=main,bit-depth-luma=(uint)10"),
+            caps("video/x-vp9,profile=(string)2,bit-depth-luma=(uint)10"),
+        ];
+        let usual = [
+            caps("video/x-h265,profile=main,bit-depth-luma=(uint)8"),
+            caps("video/x-h264,profile=high"),
+        ];
+        assert!(deep.iter().all(|x| is_deep(x)));
+        assert!(!usual.iter().any(|x| is_deep(x)));
+
+        let element = gst::ElementFactory::make("identity").build().unwrap();
+        refuse_deep_colors(&element);
+        let pad = element.static_pad("sink").unwrap();
+        assert!(deep.iter().all(|x| !pad.query_accept_caps(x)));
+        assert!(usual.iter().all(|x| pad.query_accept_caps(x)));
     }
 
     #[test]
