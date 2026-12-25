@@ -1297,7 +1297,7 @@ impl App {
                     if self.tablet.last_seek.elapsed() > tablet::SEEK_INTERVAL {
                         self.tablet.last_seek = Instant::now();
                         let target = Duration::try_from_secs_f64(secs).unwrap_or_default();
-                        if let Err(err) = video.seek(target, false) {
+                        if let Err(err) = video.seek_near(target) {
                             log::warn!("failed to seek: {err}");
                         }
                     }
