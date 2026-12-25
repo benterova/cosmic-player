@@ -1055,6 +1055,7 @@ impl App {
             }
             Message::FileClose => {
                 self.close();
+                self.update_mpris_state();
             }
             Message::FileLoad(url) => {
                 if tablet_mode() {
