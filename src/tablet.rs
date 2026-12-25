@@ -21,8 +21,8 @@ use cosmic::{
     theme, widget,
 };
 #[cfg(feature = "wayland")]
-use iced_video_player::Overlay;
-use iced_video_player::{Video, VideoPlayer};
+use iced_video_player::{Overlay, OverlaySlot};
+use iced_video_player::{Video, VideoOptions, VideoPlayer};
 
 use crate::{
     App, Message,
@@ -51,6 +51,9 @@ const SPEEDS: [f64; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 
 #[derive(Clone, Debug)]
 pub enum TabletMessage {
+    /// There is a window, so there can be a place below it
+    #[cfg(feature = "wayland")]
+    AskOverlay,
     Back,
     /// The file played to its end
     Ended,
@@ -98,6 +101,9 @@ pub struct Tablet {
     /// Shows videos below the window without copying their frames
     #[cfg(feature = "wayland")]
     overlay: OverlayState,
+    /// Where each video finds the overlay, also one that is just being opened
+    #[cfg(feature = "wayland")]
+    overlay_slot: OverlaySlot,
     /// How the frames reached the screen, as last logged
     path: Option<String>,
 }
@@ -107,7 +113,7 @@ pub struct Tablet {
 enum OverlayState {
     /// Asked for so many times. The window may not be there yet.
     Asked(u8),
-    Known(Option<Arc<Overlay>>),
+    Known,
     #[default]
     None,
 }
@@ -132,7 +138,20 @@ impl Default for Tablet {
             decoder: None,
             #[cfg(feature = "wayland")]
             overlay: OverlayState::default(),
+            #[cfg(feature = "wayland")]
+            overlay_slot: OverlaySlot::default(),
             path: None,
+        }
+    }
+}
+
+impl Tablet {
+    /// How the next video is shown
+    pub fn options(&self) -> VideoOptions {
+        VideoOptions {
+            #[cfg(feature = "wayland")]
+            overlay: Arc::clone(&self.overlay_slot),
+            ..Default::default()
         }
     }
 }
@@ -230,12 +249,6 @@ impl App {
             .as_ref()
             .and_then(|x| video::video_decoder(&x.pipeline()));
         self.tablet.path = None;
-        #[cfg(feature = "wayland")]
-        if let (Some(video), OverlayState::Known(overlay)) =
-            (&mut self.video_opt, &self.tablet.overlay)
-        {
-            video.set_overlay(overlay.clone());
-        }
         if let (Some(position), Some(video)) = (position, &mut self.video_opt) {
             self.position = position;
             if let Err(err) = video.seek(Duration::from_secs_f64(position), false) {
@@ -298,26 +311,6 @@ impl App {
         let Some(video) = self.video_opt.as_ref().filter(|x| x.has_video()) else {
             return Task::none();
         };
-        #[cfg(feature = "wayland")]
-        {
-            let asked = match self.tablet.overlay {
-                OverlayState::Known(_) => None,
-                OverlayState::Asked(times) => Some(times),
-                OverlayState::None => Some(0),
-            };
-            if let Some(asked) = asked.filter(|x| *x < 5)
-                && let Some(id) = self.core.main_window_id()
-            {
-                self.tablet.overlay = OverlayState::Asked(asked + 1);
-                return window::run(id, |x| {
-                    let copy = std::env::var("PLAYER_VIDEO_PATH").is_ok_and(|x| x == "copy");
-                    let overlay = if copy { None } else { Overlay::new(x) };
-                    action::app(Message::Tablet(TabletMessage::Overlay(
-                        overlay.map(Arc::new),
-                    )))
-                });
-            }
-        }
         let path = match video.copy_reason() {
             Some(reason) => format!("copy ({reason})"),
             None => "dmabuf".into(),
@@ -328,7 +321,31 @@ impl App {
             }
             self.tablet.path = Some(path);
         }
+        // Usually it is there since the window is
+        #[cfg(feature = "wayland")]
+        return self.ask_overlay();
+        #[cfg(not(feature = "wayland"))]
         Task::none()
+    }
+
+    #[cfg(feature = "wayland")]
+    fn ask_overlay(&mut self) -> Task<Message> {
+        let asked = match self.tablet.overlay {
+            OverlayState::Known => return Task::none(),
+            OverlayState::Asked(times) => times,
+            OverlayState::None => 0,
+        };
+        let Some(id) = self.core.main_window_id().filter(|_| asked < 5) else {
+            return Task::none();
+        };
+        self.tablet.overlay = OverlayState::Asked(asked + 1);
+        window::run(id, |x| {
+            let copy = std::env::var("PLAYER_VIDEO_PATH").is_ok_and(|x| x == "copy");
+            let overlay = if copy { None } else { Overlay::new(x) };
+            action::app(Message::Tablet(TabletMessage::Overlay(
+                overlay.map(Arc::new),
+            )))
+        })
     }
 
     /// Whether the video is below the window now
@@ -487,11 +504,20 @@ impl App {
                 return self.load();
             }
             #[cfg(feature = "wayland")]
+            TabletMessage::AskOverlay if cosmic::config::tablet_mode() => {
+                return self.ask_overlay();
+            }
+            #[cfg(feature = "wayland")]
+            TabletMessage::AskOverlay => {}
+            #[cfg(feature = "wayland")]
             TabletMessage::Overlay(overlay) => {
-                if let Some(video) = &mut self.video_opt {
-                    video.set_overlay(overlay.clone());
+                if let Ok(mut slot) = self.tablet.overlay_slot.lock() {
+                    // An answer that comes twice must not replace one that is in use
+                    if slot.is_none() {
+                        *slot = overlay;
+                    }
                 }
-                self.tablet.overlay = OverlayState::Known(overlay);
+                self.tablet.overlay = OverlayState::Known;
             }
             TabletMessage::HudTimeout(count) => {
                 if count == self.tablet.hud_count {

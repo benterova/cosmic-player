@@ -30,6 +30,7 @@ pub fn main(
                 mute: true,
                 hardware: Some(false),
                 only_video: true,
+                ..Default::default()
             };
             let mut video = match video::new_video(input, settings) {
                 Ok(ok) => ok,

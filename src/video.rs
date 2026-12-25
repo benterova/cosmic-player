@@ -1,5 +1,5 @@
 use iced_video_player::gst::prelude::*;
-use iced_video_player::{Video, gst, gst_app, gst_pbutils};
+use iced_video_player::{Video, VideoOptions, gst, gst_app, gst_pbutils};
 
 use cosmic::config::tablet_mode;
 use std::sync::{
@@ -196,6 +196,7 @@ pub struct VideoSettings {
     pub hardware: Option<bool>,
     /// Only the picture, for thumbnails
     pub only_video: bool,
+    pub options: VideoOptions,
 }
 
 /// Open a file. This takes a moment, and seconds if a decoder does not work. The error lists missing plugins.
@@ -354,7 +355,12 @@ fn open(
         }
         None
     });
-    match Video::from_gst_pipeline(pipeline.clone(), video_sink, None) {
+    match Video::with_options(
+        pipeline.clone(),
+        video_sink,
+        None,
+        settings.options.clone(),
+    ) {
         // The decoder took the stream, but there is still no picture
         Ok(video)
             if hardware.load(Ordering::SeqCst)

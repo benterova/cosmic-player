@@ -445,6 +445,7 @@ impl App {
         let mut settings = video::VideoSettings::default();
         if tablet_mode() {
             settings.hardware = Some(self.tablet_before_load());
+            settings.options = self.tablet.options();
         }
 
         // Add to recent files, ensuring only one entry
@@ -2415,6 +2416,10 @@ impl Application for App {
                     key,
                     ..
                 }) => Some(Message::Key(modifiers, physical_key, key)),
+                #[cfg(feature = "wayland")]
+                Event::Window(window::Event::Opened { .. }) => {
+                    Some(Message::Tablet(tablet::TabletMessage::AskOverlay))
+                }
                 Event::Mouse(MouseEvent::CursorMoved { .. }) => Some(Message::ShowControls),
                 Event::Mouse(MouseEvent::WheelScrolled { delta }) => Some(Message::Scrolled(delta)),
                 _ => None,
