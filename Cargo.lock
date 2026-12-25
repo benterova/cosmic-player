@@ -2975,7 +2975,7 @@ dependencies = [
 [[package]]
 name = "iced_video_player"
 version = "0.6.0"
-source = "git+https://github.com/benterova/iced_video_player?branch=eyahos#705280e63c693ae167b994086a6ab346afd9927b"
+source = "git+https://github.com/benterova/iced_video_player?branch=eyahos#8002c9db5fa4072094b8b015f83db32d5a0ebf4d"
 dependencies = [
  "glib",
  "gstreamer",
