@@ -17,7 +17,7 @@ use cosmic::widget::menu::action::MenuAction;
 use cosmic::widget::{self, Slider, nav_bar, segmented_button};
 use cosmic::{Application, ApplicationExt, Element, action, cosmic_theme, executor, font, theme};
 use iced_video_player::gst::prelude::*;
-use iced_video_player::{Video, VideoPlayer, gst, gst_pbutils};
+use iced_video_player::{BusEvent, Video, VideoPlayer, gst, gst_pbutils};
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -31,6 +31,7 @@ use crate::key_bind::{KeyBind, key_binds};
 use crate::project::ProjectNode;
 
 mod argparse;
+mod bus;
 mod config;
 mod gestures;
 mod key_bind;
@@ -324,6 +325,8 @@ pub enum Message {
     MultipleLoad(Vec<url::Url>),
     Fullscreen,
     Key(Modifiers, Physical, Key),
+    /// The pipeline of the video with this number has something to say
+    Bus(u64, gst::Message),
     AudioCode(usize),
     AudioToggle,
     AudioVolume(f64),
@@ -441,12 +444,13 @@ impl App {
         self.flags.config_state.recent_files.truncate(10);
         self.save_config_state();
 
-        let video = match video::new_video(&url, video::VideoSettings::default()) {
+        let mut video = match video::new_video(&url, video::VideoSettings::default()) {
             Ok(ok) => ok,
             Err(err) if tablet_mode() => return Task::batch([err, self.tablet_load_failed()]),
             Err(err) => return err,
         };
 
+        video.take_bus();
         self.duration = video.duration().as_secs_f64();
         let pipeline = video.pipeline();
         self.video_opt = Some(video);
@@ -963,6 +967,30 @@ impl App {
             Message::DropdownToggle(menu_kind) => {
                 if self.dropdown_opt.take() != Some(menu_kind) {
                     self.dropdown_opt = Some(menu_kind);
+                }
+            }
+            Message::Bus(id, message) => {
+                let event = self
+                    .video_opt
+                    .as_mut()
+                    .filter(|x| x.id() == id)
+                    .and_then(|x| x.handle_message(&message));
+                match event {
+                    Some(BusEvent::DurationChanged(duration)) => {
+                        return self.update_message(Message::DurationChanged(duration));
+                    }
+                    Some(BusEvent::EndOfStream) if tablet_mode() => {
+                        return self.update_tablet(tablet::TabletMessage::Ended);
+                    }
+                    Some(BusEvent::EndOfStream) => return self.update_message(Message::PlayNext),
+                    Some(BusEvent::Error(err)) if tablet_mode() => {
+                        return self
+                            .update_tablet(tablet::TabletMessage::Error(err.to_string()));
+                    }
+                    Some(BusEvent::MissingPlugin(message)) => {
+                        return self.update_message(Message::MissingPlugin(message));
+                    }
+                    _ => {}
                 }
             }
             Message::DurationChanged(duration) => {
@@ -1519,6 +1547,8 @@ impl App {
                         "end of stream, repeat={:?}",
                         self.flags.config_state.player_state.repeat
                     );
+                    self.update_mpris_state();
+                    self.allow_idle();
                 }
             }
 
@@ -1891,9 +1921,6 @@ impl Application for App {
 
         let mut video_player: Element<_> = VideoPlayer::new(video)
             .mouse_hidden(!self.controls)
-            .on_duration_changed(Message::DurationChanged)
-            .on_end_of_stream(Message::PlayNext)
-            .on_missing_plugin(Message::MissingPlugin)
             .on_new_frame(Message::NewFrame)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2356,6 +2383,10 @@ impl Application for App {
             subscriptions.push(
                 cosmic::iced::time::every(Duration::from_millis(64)).map(|_| Message::NewFrame),
             );
+        }
+
+        if let Some(video) = &self.video_opt {
+            subscriptions.push(bus::subscription(video));
         }
 
         #[cfg(feature = "mpris-server")]

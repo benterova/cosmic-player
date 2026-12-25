@@ -372,6 +372,7 @@ impl App {
 
     fn tablet_close(&mut self) -> Task<Message> {
         self.close();
+        self.update_mpris_state();
         self.tablet.hud = None;
         self.tablet.playlist.clear();
         self.set_fullscreen(false)
@@ -435,6 +436,7 @@ impl App {
                     return self.load();
                 }
                 self.close();
+                self.update_mpris_state();
                 return self.tablet_load_failed();
             }
             TabletMessage::Folder(folder) => {
@@ -603,10 +605,6 @@ impl App {
         let picture = VideoPlayer::new(video)
             .mouse_hidden(!self.controls)
             .alone(!self.controls && !self.tablet.panel && self.tablet.hud.is_none())
-            .on_duration_changed(Message::DurationChanged)
-            .on_end_of_stream(Message::Tablet(TabletMessage::Ended))
-            .on_missing_plugin(Message::MissingPlugin)
-            .on_error(|err| Message::Tablet(TabletMessage::Error(err.to_string())))
             .on_new_frame(Message::NewFrame)
             .new_frame_interval(interval)
             .width(Length::Fill)
