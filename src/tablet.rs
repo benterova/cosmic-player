@@ -148,6 +148,16 @@ impl Default for Tablet {
     }
 }
 
+/// The overlay must be gone before the window is. A file that is still being opened holds the slot, too.
+#[cfg(feature = "wayland")]
+impl Drop for Tablet {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.overlay_slot.lock() {
+            slot.take();
+        }
+    }
+}
+
 impl Tablet {
     /// How the next video is shown
     #[cfg_attr(not(feature = "wayland"), allow(unused_variables))]
