@@ -197,10 +197,8 @@ impl App {
         self.tablet.places = library::places();
     }
 
-    /// Before a file is opened: choose the decoder
-    pub fn tablet_before_load(&mut self) {
-        let software = self.tablet.software == self.flags.url_opt;
-        video::prefer_hardware(self.flags.config.hardware_decoding && !software);
+    /// Before a file is opened. Returns whether the decoder should be hardware.
+    pub fn tablet_before_load(&mut self) -> bool {
         if self.tablet.levels.is_none() {
             self.tablet.levels = Some(LevelControl::new());
         }
@@ -215,6 +213,8 @@ impl App {
         {
             self.tablet.playlist = library::playlist(&path);
         }
+        let software = self.tablet.software == self.flags.url_opt;
+        self.flags.config.hardware_decoding && !software
     }
 
     /// After a file was opened: go on where it stopped, and use the whole screen
@@ -411,7 +411,7 @@ impl App {
             TabletMessage::Back => {
                 if self.tablet.panel {
                     self.tablet.panel = false;
-                } else if self.video_opt.is_some() {
+                } else if self.video_opt.is_some() || self.jobs.is_open() {
                     return self.tablet_close();
                 } else if let Some(folder) = &self.tablet.folder {
                     let is_place = self.tablet.places.iter().any(|x| x.path == *folder);
@@ -582,6 +582,7 @@ impl App {
     pub fn tablet_view(&self) -> Element<'_, Message> {
         widget::responsive(move |size| match &self.video_opt {
             Some(video) => self.player(video, size),
+            None if self.jobs.is_open() => self.opening(),
             None => widget::container(self.library(size))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -594,6 +595,42 @@ impl App {
                 .into(),
         })
         .into()
+    }
+
+    /// While a file is opened
+    fn opening(&self) -> Element<'_, Message> {
+        widget::container(self.top_row(None))
+            .padding([12, MARGIN])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .class(theme::Container::custom(|_| widget::container::Style {
+                background: Some(Background::Color(Color::BLACK)),
+                text_color: Some(Color::WHITE),
+                icon_color: Some(Color::WHITE),
+                ..Default::default()
+            }))
+            .into()
+    }
+
+    /// The way back, the name of the file, and what is given
+    fn top_row<'a>(&'a self, end: Option<Element<'a, Message>>) -> Element<'a, Message> {
+        let name = self.current_path().map(|x| file_name(&x));
+        widget::row::with_capacity(3)
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+            .push(overlay_button(
+                "go-previous-symbolic",
+                24,
+                TOUCH,
+                Some(Message::Tablet(TabletMessage::Back)),
+            ))
+            .push(
+                widget::text::title4(name.unwrap_or_default())
+                    .width(Length::Fill)
+                    .wrapping(cosmic::iced::core::text::Wrapping::None),
+            )
+            .push_maybe(end)
+            .into()
     }
 
     fn player<'a>(&'a self, video: &'a Video, size: Size) -> Element<'a, Message> {
@@ -683,26 +720,12 @@ impl App {
         let has_next = path
             .as_ref()
             .is_some_and(|x| neighbor(&self.tablet.playlist, x, 1).is_some());
-        let top = widget::row::with_capacity(3)
-            .spacing(GAP)
-            .align_y(Alignment::Center)
-            .push(overlay_button(
-                "go-previous-symbolic",
-                24,
-                TOUCH,
-                Some(Message::Tablet(TabletMessage::Back)),
-            ))
-            .push(
-                widget::text::title4(path.map(|x| file_name(&x)).unwrap_or_default())
-                    .width(Length::Fill)
-                    .wrapping(cosmic::iced::core::text::Wrapping::None),
-            )
-            .push(overlay_button(
-                "view-more-symbolic",
-                24,
-                TOUCH,
-                Some(Message::Tablet(TabletMessage::Panel(true))),
-            ));
+        let top = self.top_row(Some(overlay_button(
+            "view-more-symbolic",
+            24,
+            TOUCH,
+            Some(Message::Tablet(TabletMessage::Panel(true))),
+        )));
         let buttons = widget::row::with_capacity(3)
             .spacing(40)
             .align_y(Alignment::Center)

@@ -34,6 +34,7 @@ mod argparse;
 mod bus;
 mod config;
 mod gestures;
+mod jobs;
 mod key_bind;
 mod levels;
 mod library;
@@ -350,6 +351,8 @@ pub enum Message {
     MissingPlugin(gst::Message),
     MprisChannel(MprisMeta, MprisState, mpsc::UnboundedSender<MprisEvent>),
     NewFrame,
+    /// A file was opened, or failed to open
+    Opened(u64),
     Reload,
     AbRepeat,
     VideoAreaClick,
@@ -378,6 +381,7 @@ pub struct App {
     nav_model: segmented_button::SingleSelectModel,
     projects: Vec<(String, PathBuf)>,
     video_opt: Option<Video>,
+    jobs: jobs::Jobs<Result<Video, Vec<gst::Message>>>,
     position: f64,
     duration: f64,
     dragging: bool,
@@ -401,13 +405,13 @@ impl App {
             self.remember_position();
         }
         self.album_art_opt = None;
-        //TODO: drop does not work well
+        self.jobs.cancel();
         let was_open = if let Some(mut video) = self.video_opt.take() {
             log::info!("pausing video");
             video.set_paused(true);
-            log::info!("dropping video");
-            drop(video);
-            log::info!("dropped video");
+            video.stop_frames();
+            // The decoder takes its time to stop
+            self.jobs.close(video);
             true
         } else {
             false
@@ -438,8 +442,9 @@ impl App {
         };
 
         log::info!("Loading {}", url);
+        let mut settings = video::VideoSettings::default();
         if tablet_mode() {
-            self.tablet_before_load();
+            settings.hardware = Some(self.tablet_before_load());
         }
 
         // Add to recent files, ensuring only one entry
@@ -448,12 +453,27 @@ impl App {
         self.flags.config_state.recent_files.truncate(10);
         self.save_config_state();
 
-        let mut video = match video::new_video(&url, video::VideoSettings::default()) {
-            Ok(ok) => ok,
-            Err(err) if tablet_mode() => return Task::batch([err, self.tablet_load_failed()]),
-            Err(err) => return err,
-        };
+        let (number, done) = self.jobs.open(move || video::new_video(&url, settings));
+        Task::future(async move {
+            let _ = done.await;
+            action::app(Message::Opened(number))
+        })
+    }
 
+    fn load_failed(&mut self, messages: Vec<gst::Message>) -> Task<Message> {
+        self.update_mpris_state();
+        let mut tasks: Vec<_> = messages
+            .into_iter()
+            .map(|x| cosmic::task::message(action::app(Message::MissingPlugin(x))))
+            .collect();
+        if tablet_mode() {
+            tasks.push(self.tablet_load_failed());
+        }
+        Task::batch(tasks)
+    }
+
+    /// Show a file that was opened
+    fn loaded(&mut self, mut video: Video) -> Task<Message> {
         video.take_bus();
         self.duration = video.duration().as_secs_f64();
         let pipeline = video.pipeline();
@@ -1684,6 +1704,13 @@ impl App {
                     }
                 }
             }
+            Message::Opened(number) => match self.jobs.take(number) {
+                Some(Some(Ok(video))) => return self.loaded(video),
+                Some(Some(Err(messages))) => return self.load_failed(messages),
+                Some(None) => return self.load_failed(Vec::new()),
+                // Another file was chosen since
+                None => {}
+            },
             Message::Reload => {
                 return self.load();
             }
@@ -1764,6 +1791,7 @@ impl Application for App {
             nav_model: nav_bar::Model::builder().build(),
             projects: Vec::new(),
             video_opt: None,
+            jobs: jobs::Jobs::default(),
             position: 0.0,
             duration: 0.0,
             dragging: false,
@@ -1935,6 +1963,13 @@ impl Application for App {
             let hours = (time / 60) / 60;
             format!("{:02}:{:02}:{:02}", hours, minutes, seconds)
         };
+
+        if self.jobs.is_open() {
+            return widget::container(widget::space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
 
         let Some(video) = &self.video_opt else {
             // TODO: use space variables

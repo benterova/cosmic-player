@@ -1,8 +1,6 @@
 use iced_video_player::gst::prelude::*;
 use iced_video_player::{Video, gst, gst_app, gst_pbutils};
 
-use cosmic::action;
-use cosmic::app::Task;
 use cosmic::config::tablet_mode;
 use std::sync::{
     Arc,
@@ -200,15 +198,16 @@ pub struct VideoSettings {
     pub only_video: bool,
 }
 
+/// Open a file. This takes a moment, and seconds if a decoder does not work. The error lists missing plugins.
 pub fn new_video(
     url: &url::Url,
     settings: VideoSettings,
-) -> Result<Video, cosmic::Task<cosmic::Action<super::Message>>> {
+) -> Result<Video, Vec<gst::Message>> {
     if let Some(hardware) = settings.hardware {
         prefer_hardware(hardware);
     }
     if !tablet_mode() {
-        return open(url, &settings, None).map_err(|x| x.task);
+        return open(url, &settings, None).map_err(|x| x.missing);
     }
     // For tests: "copy" keeps the converters, "direct" leaves them out with any decoder
     let wish = std::env::var("PLAYER_VIDEO_PATH").unwrap_or_default();
@@ -231,7 +230,7 @@ pub fn new_video(
                     Way::Software
                 }
             }
-            Err(failure) => return Err(failure.task),
+            Err(failure) => return Err(failure.missing),
         };
         way = next;
         log::info!("trying again: {way:?}");
@@ -243,7 +242,7 @@ pub fn new_video(
 }
 
 struct Failure {
-    task: cosmic::Task<cosmic::Action<super::Message>>,
+    missing: Vec<gst::Message>,
     /// A decoder in hardware was at work, so there are other ways
     can_retry: bool,
     /// The hardware took the stream without a word, so it will do that again
@@ -364,7 +363,7 @@ fn open(
         {
             log::warn!("the hardware gives no picture for {url}");
             Err(Failure {
-                task: Task::none(),
+                missing: Vec::new(),
                 can_retry: true,
                 no_picture: true,
             })
@@ -373,7 +372,7 @@ fn open(
         Err(err) => {
             log::warn!("failed to open {}: {err}", url);
             // Handle codecs required before the file can play
-            let mut commands = Vec::new();
+            let mut missing = Vec::new();
             let mut can_retry = hardware.load(Ordering::SeqCst);
             while let Some(msg) = pipeline
                 .bus()
@@ -384,17 +383,14 @@ fn open(
                     && gst_pbutils::MissingPluginMessage::is(element)
                 {
                     can_retry = false;
-                    commands.push(Task::perform(
-                        async { action::app(super::Message::MissingPlugin(msg)) },
-                        |x| x,
-                    ));
+                    missing.push(msg);
                     // Do one codec install at a time
                     break;
                 }
             }
             pipeline.set_state(gst::State::Null).unwrap();
             Err(Failure {
-                task: Task::batch(commands),
+                missing,
                 can_retry,
                 no_picture: false,
             })
