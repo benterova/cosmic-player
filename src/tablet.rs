@@ -157,6 +157,17 @@ fn format_time(seconds: f64) -> String {
     }
 }
 
+/// Space at both sides of the message about a gesture, and the length of its bar. Everything has to fit in half a screen.
+fn hud_sizes(hud: Hud, width: f32) -> (f32, f32) {
+    let side = match hud {
+        // At the side that was tapped
+        Hud::Skip(_) if width < 600.0 => 24.0,
+        Hud::Skip(_) => 96.0,
+        _ => ((width - 340.0) / 2.0).clamp(12.0, 96.0),
+    };
+    (side, (width - 190.0).clamp(100.0, 180.0))
+}
+
 /// The file `step` places after `current`
 fn neighbor<'a>(playlist: &'a [PathBuf], current: &Path, step: isize) -> Option<&'a PathBuf> {
     let i = playlist.iter().position(|x| x == current)?;
@@ -613,7 +624,7 @@ impl App {
             layers.push(self.controls_layer(video));
         }
         if let Some(hud) = self.tablet.hud {
-            layers.push(self.hud(hud));
+            layers.push(self.hud(hud, size));
         }
         widget::container(stack(layers).width(Length::Fill).height(Length::Fill))
             .width(Length::Fill)
@@ -763,7 +774,8 @@ impl App {
             .into()
     }
 
-    fn hud(&self, hud: Hud) -> Element<'_, Message> {
+    fn hud(&self, hud: Hud, size: Size) -> Element<'_, Message> {
+        let (side, bar) = hud_sizes(hud, size.width);
         let level = |name: &'static str, value: f32| {
             widget::row::with_capacity(3)
                 .spacing(16)
@@ -771,7 +783,7 @@ impl App {
                 .push(widget::icon::from_name(name).size(24))
                 .push(
                     widget::progress_bar::determinate_linear(value)
-                        .width(180.0)
+                        .width(bar)
                         .bar_color(Color::WHITE)
                         .track_color(Color::from_rgb(0.4, 0.4, 0.4)),
                 )
@@ -823,7 +835,7 @@ impl App {
             } else {
                 Alignment::Start
             })
-            .padding([88, 96])
+            .padding([88.0, side])
             .into()
     }
 
@@ -1300,6 +1312,18 @@ mod tests {
         assert_eq!(format_time(125.9), "2:05");
         assert_eq!(format_time(3723.0), "1:02:03");
         assert_eq!(format_time(-1.0), "0:00");
+    }
+
+    #[test]
+    fn hud_fits() {
+        for width in [360.0, 400.0, 640.0, 800.0, 1280.0] {
+            let (side, bar) = hud_sizes(Hud::Volume(1.0), width);
+            // Icon, two gaps, "100 %" and the padding of the message itself
+            let needed = 24.0 + 2.0 * 16.0 + 50.0 + 2.0 * 24.0 + bar;
+            assert!(needed <= width - 2.0 * side, "{width}: {side}, {bar}");
+        }
+        assert_eq!(hud_sizes(Hud::Volume(1.0), 1280.0), (96.0, 180.0));
+        assert_eq!(hud_sizes(Hud::Skip(10.0), 400.0).0, 24.0);
     }
 
     #[test]
