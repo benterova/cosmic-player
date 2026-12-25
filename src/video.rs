@@ -350,10 +350,11 @@ fn open(
         None
     });
     match Video::with_options(pipeline.clone(), video_sink, None, settings.options.clone()) {
-        // The decoder took the stream, but there is still no picture
+        // The decoder took the stream, but there is still no picture. It may have named the size of one. From the network
+        // that only means that the file comes slowly.
         Ok(video)
             if hardware.load(Ordering::SeqCst)
-                && !video.has_video()
+                && (!video.has_video() || url.scheme() == "file")
                 && pipeline.state(gst::ClockTime::ZERO).0 == Ok(gst::StateChangeSuccess::Async) =>
         {
             log::warn!("the hardware gives no picture for {url}");
