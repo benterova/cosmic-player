@@ -89,7 +89,7 @@ const TABLET_CAPS: &str = "\
 /// Ways to show a video on a tablet, best one first. If one fails, the next one is tried.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Way {
-    /// The decoder in hardware hands its frames to the sink
+    /// The decoder in hardware hands its frames to the sink. The compositor may turn them.
     Direct,
     /// The decoder in hardware, with converters behind it that can turn the picture
     Converted,
@@ -219,7 +219,9 @@ pub fn new_video(
     };
     loop {
         let next = match open(url, &settings, Some((way, wish == "direct"))) {
-            Ok(video) if way == Way::Direct && is_turned(&video.pipeline()) => {
+            Ok(video)
+                if way == Way::Direct && is_turned(&video.pipeline()) && !video.turned() =>
+            {
                 log::info!("the video has to be turned, so it needs the converters");
                 Way::Converted
             }

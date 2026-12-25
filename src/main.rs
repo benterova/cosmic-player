@@ -445,7 +445,7 @@ impl App {
         let mut settings = video::VideoSettings::default();
         if tablet_mode() {
             settings.hardware = Some(self.tablet_before_load());
-            settings.options = self.tablet.options();
+            settings.options = self.tablet.options(&url);
         }
 
         // Add to recent files, ensuring only one entry

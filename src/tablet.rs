@@ -97,6 +97,8 @@ pub struct Tablet {
     last_save: Instant,
     /// The hardware failed with this file
     software: Option<url::Url>,
+    /// The compositor should have turned this file, but could not show it
+    not_turned: Option<url::Url>,
     decoder: Option<(String, bool)>,
     /// Shows videos below the window without copying their frames
     #[cfg(feature = "wayland")]
@@ -135,6 +137,7 @@ impl Default for Tablet {
             last_seek: Instant::now(),
             last_save: Instant::now(),
             software: None,
+            not_turned: None,
             decoder: None,
             #[cfg(feature = "wayland")]
             overlay: OverlayState::default(),
@@ -147,11 +150,16 @@ impl Default for Tablet {
 
 impl Tablet {
     /// How the next video is shown
-    pub fn options(&self) -> VideoOptions {
+    #[cfg_attr(not(feature = "wayland"), allow(unused_variables))]
+    pub fn options(&self, url: &url::Url) -> VideoOptions {
         VideoOptions {
+            // Without an overlay there is no need to wait for one
+            #[cfg(feature = "wayland")]
+            turn: self.not_turned.as_ref() != Some(url)
+                && (!matches!(self.overlay, OverlayState::Known)
+                    || self.overlay_slot.lock().is_ok_and(|x| x.is_some())),
             #[cfg(feature = "wayland")]
             overlay: Arc::clone(&self.overlay_slot),
-            ..Default::default()
         }
     }
 }
@@ -311,6 +319,12 @@ impl App {
         let Some(video) = self.video_opt.as_ref().filter(|x| x.has_video()) else {
             return Task::none();
         };
+        if video.turn_failed() {
+            log::warn!("the compositor cannot turn this video: {:?}", video.copy_reason());
+            self.tablet.not_turned = self.flags.url_opt.clone();
+            self.remember_position();
+            return self.load();
+        }
         let path = match video.copy_reason() {
             Some(reason) => format!("copy ({reason})"),
             None => "dmabuf".into(),
