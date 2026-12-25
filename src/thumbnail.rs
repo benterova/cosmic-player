@@ -8,6 +8,16 @@ use url::Url;
 
 use super::video;
 
+/// The whole number by which a picture can shrink and still be at least as large as asked. The rest is done with a better
+/// filter.
+fn downscale(size: (i32, i32), asked: Option<(u32, u32)>) -> NonZero<u8> {
+    let Some((width, height)) = asked else {
+        return NonZero::<u8>::MIN;
+    };
+    let factor = (size.0.max(0) as u32 / width.max(1)).min(size.1.max(0) as u32 / height.max(1));
+    NonZero::new(factor.min(255) as u8).unwrap_or(NonZero::<u8>::MIN)
+}
+
 pub fn main(
     input: &Url,
     output: &Path,
@@ -15,7 +25,13 @@ pub fn main(
 ) -> Result<(), Box<dyn Error>> {
     let mut image = {
         let thumbnails = {
-            let mut video = match video::new_video(input, video::VideoSettings { mute: true }) {
+            // One frame is not worth starting the chip, which may be busy with a film
+            let settings = video::VideoSettings {
+                mute: true,
+                hardware: Some(false),
+                only_video: true,
+            };
+            let mut video = match video::new_video(input, settings) {
                 Ok(ok) => ok,
                 Err(_err) => return Err(Into::into("missing required plugin".to_string())),
             };
@@ -29,19 +45,19 @@ pub fn main(
                 // If more than 20 seconds, thumbnail at 10 seconds
                 Position::Time(Duration::new(10, 0))
             };
-            video.thumbnails([position], NonZero::new(1).unwrap())?
+            let factor = downscale(video.size(), size_opt);
+            video.thumbnails([position], factor)?
         };
-        // TODO: do not require clone of pixels data
-        match &thumbnails[0] {
-            cosmic::widget::image::Handle::Rgba {
+        match thumbnails.into_iter().next() {
+            Some(cosmic::widget::image::Handle::Rgba {
                 id: _,
                 width,
                 height,
                 pixels,
-            } => RgbaImage::from_raw(*width, *height, pixels.to_vec())
+            }) => RgbaImage::from_raw(width, height, pixels.into())
                 .map(DynamicImage::ImageRgba8)
                 .ok_or_else(|| "failed to convert thumbnail".to_string()),
-            _ => Err(format!("unsupported thumbnail handle {:?}", thumbnails[0])),
+            handle => Err(format!("unsupported thumbnail handle {handle:?}")),
         }
     }?;
 
@@ -52,4 +68,20 @@ pub fn main(
     image.save_with_format(output, ImageFormat::Png)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::downscale;
+
+    #[test]
+    fn pictures_do_not_shrink_too_much() {
+        let factor = |size, asked| downscale(size, Some(asked)).get();
+        assert_eq!(factor((1920, 1080), (256, 256)), 4);
+        assert_eq!(factor((3840, 2160), (128, 128)), 16);
+        assert_eq!(factor((320, 240), (256, 256)), 1);
+        assert_eq!(factor((0, 0), (256, 256)), 1);
+        assert_eq!(factor((16000, 16000), (1, 1)), 255);
+        assert_eq!(downscale((1920, 1080), None).get(), 1);
+    }
 }

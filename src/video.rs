@@ -194,12 +194,19 @@ fn connect_directly(decoder: &gst::Element) -> bool {
 #[derive(Debug, Default)]
 pub struct VideoSettings {
     pub mute: bool,
+    /// Whether decoders in hardware win, or are kept out. `None` leaves the choice to `playbin`.
+    pub hardware: Option<bool>,
+    /// Only the picture, for thumbnails
+    pub only_video: bool,
 }
 
 pub fn new_video(
     url: &url::Url,
     settings: VideoSettings,
 ) -> Result<Video, cosmic::Task<cosmic::Action<super::Message>>> {
+    if let Some(hardware) = settings.hardware {
+        prefer_hardware(hardware);
+    }
     if !tablet_mode() {
         return open(url, &settings, None).map_err(|x| x.task);
     }
@@ -258,7 +265,7 @@ fn open(
     // the frames.
     let tablet = way.is_some();
     let (way, every_decoder) = way.unwrap_or((Way::Converted, false));
-    let (flags, convert, caps) = if tablet {
+    let (mut flags, convert, caps) = if tablet {
         (
             " flags=video+audio+text+soft-volume+native-video",
             "deinterlace ! videoscale",
@@ -275,6 +282,9 @@ fn open(
             "video/x-raw,format=NV12,pixel-aspect-ratio=1/1",
         )
     };
+    if settings.only_video {
+        flags = " flags=video";
+    }
     let pipeline = format!(
         "playbin uri=\"{}\"{}{flags} video-sink=\"{convert} ! videoconvert ! videoflip method=automatic ! appsink name=iced_video drop=true max-buffers=2 caps={caps}\"",
         url.as_str(),
