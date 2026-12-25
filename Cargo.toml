@@ -61,7 +61,7 @@ inherits = "release"
 debug = true
 
 [patch.'https://github.com/wash2/iced_video_player.git']
-iced_video_player = { path = "../iced_video_player" }
+iced_video_player = { git = "https://github.com/benterova/iced_video_player", branch = "eyahos" }
 
 # [patch.'https://github.com/pop-os/libcosmic']
 # libcosmic = { path = "../libcosmic" }
