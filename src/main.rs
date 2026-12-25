@@ -987,6 +987,10 @@ impl App {
                         return self
                             .update_tablet(tablet::TabletMessage::Error(err.to_string()));
                     }
+                    Some(BusEvent::Hidden) if tablet_mode() => {
+                        log::info!("nobody sees the video, so it is paused");
+                        return self.update_message(Message::Pause);
+                    }
                     Some(BusEvent::MissingPlugin(message)) => {
                         return self.update_message(Message::MissingPlugin(message));
                     }
