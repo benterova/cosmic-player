@@ -285,6 +285,9 @@ pub struct MprisState {
     paused: bool,
     volume: f64,
     repeat_state: RepeatState,
+    rate: f64,
+    /// Number of jumps to another position. Whoever shows the position is only told about these.
+    jumps: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -386,6 +389,7 @@ pub struct App {
     current_text: Option<i32>,
     ab_repeat: Option<(Option<f64>, Option<f64>)>,
     playback_speed: f64,
+    jumps: u32,
     tablet: tablet::Tablet,
     #[cfg(feature = "xdg-portal")]
     inhibit: tokio::sync::watch::Sender<xdg_portals::Awake>,
@@ -509,6 +513,7 @@ impl App {
         self.update_flags();
         self.update_mpris_meta();
         self.inhibit_idle();
+        self.jumped();
         if self.playback_speed != 1.0 {
             if let Some(video) = &mut self.video_opt {
                 Self::apply_speed(video, self.playback_speed);
@@ -845,6 +850,8 @@ impl App {
                 paused: true,
                 volume: 0.0,
                 repeat_state: RepeatState::Disabled,
+                rate: self.playback_speed,
+                jumps: self.jumps,
             };
             if let Some(video) = &self.video_opt {
                 new.paused = video.paused();
@@ -856,6 +863,12 @@ impl App {
                 let _ = tx.send(MprisEvent::State(new));
             }
         }
+    }
+
+    /// Tell the media controls that the position did not get there by playing
+    fn jumped(&mut self) {
+        self.jumps = self.jumps.wrapping_add(1);
+        self.update_mpris_state();
     }
 
     fn update_nav_bar_active(&mut self) {
@@ -975,6 +988,13 @@ impl App {
                     .as_mut()
                     .filter(|x| x.id() == id)
                     .and_then(|x| x.handle_message(&message));
+                if matches!(event, Some(BusEvent::EndOfStream))
+                    && self.video_opt.as_ref().is_some_and(|x| x.looping())
+                {
+                    self.position = 0.0;
+                    self.jumped();
+                    return Task::none();
+                }
                 match event {
                     Some(BusEvent::DurationChanged(duration)) => {
                         return self.update_message(Message::DurationChanged(duration));
@@ -1223,7 +1243,12 @@ impl App {
                         Message::Pause => true,
                         _ => !video.paused(),
                     };
+                    let again = !pause && video.eos();
                     video.set_paused(pause);
+                    if again {
+                        self.position = 0.0;
+                        self.jumped();
+                    }
                     self.update_controls(true);
                     if pause {
                         if tablet_mode() {
@@ -1335,6 +1360,7 @@ impl App {
                     video
                         .seek(target, true)
                         .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
+                    self.jumped();
                 }
             }
             Message::SeekRelease => {
@@ -1348,6 +1374,7 @@ impl App {
                         .seek(duration, true)
                         .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
                     video.set_paused(self.paused_on_scrub);
+                    self.jumped();
                     self.update_controls(true);
                 }
             }
@@ -1375,6 +1402,8 @@ impl App {
                         video
                             .seek(0, false)
                             .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
+                        self.position = 0.0;
+                        self.jumped();
                     } else {
                         if self.nav_model.activate_position(curr_position - 1) {
                             let curr_id = self.nav_model.active();
@@ -1401,6 +1430,8 @@ impl App {
                             video
                                 .seek(0, false)
                                 .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
+                            self.position = 0.0;
+                            self.jumped();
                         }
                     }
                 }
@@ -1502,6 +1533,7 @@ impl App {
                     video
                         .seek(target, true)
                         .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
+                    self.jumped();
                     self.update_controls(true);
                 }
             }
@@ -1545,6 +1577,8 @@ impl App {
                         video
                             .seek(Duration::from_secs_f64(target), true)
                             .unwrap_or_else(|err| log::warn!("failed to seek: {err}"));
+                        self.position = target;
+                        self.jumped();
                     }
                 } else {
                     println!(
@@ -1639,6 +1673,8 @@ impl App {
                         let target_b = b.unwrap_or(self.duration);
                         if self.position >= target_b {
                             let _ = video.seek(Duration::from_secs_f64(target_a), true);
+                            self.position = target_a;
+                            self.jumped();
                         }
                     }
 
@@ -1739,6 +1775,7 @@ impl Application for App {
             current_text: None,
             ab_repeat: None,
             playback_speed: 1.0,
+            jumps: 0,
             tablet: tablet::Tablet::default(),
             #[cfg(feature = "xdg-portal")]
             inhibit,
@@ -2384,9 +2421,15 @@ impl Application for App {
         if self.video_opt.as_ref().is_some_and(|v| {
             ((!v.eos() && !v.paused()) || self.ab_repeat.is_some()) && !v.has_video()
         }) {
-            subscriptions.push(
-                cosmic::iced::time::every(Duration::from_millis(64)).map(|_| Message::NewFrame),
-            );
+            let interval = Duration::from_millis(if !tablet_mode() {
+                64
+            } else if self.ab_repeat.is_some() {
+                250
+            } else {
+                // The clock shows whole seconds
+                1000
+            });
+            subscriptions.push(cosmic::iced::time::every(interval).map(|_| Message::NewFrame));
         }
 
         if let Some(video) = &self.video_opt {

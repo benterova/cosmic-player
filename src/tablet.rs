@@ -241,6 +241,7 @@ impl App {
             if let Err(err) = video.seek(Duration::from_secs_f64(position), false) {
                 log::warn!("failed to resume: {err}");
             }
+            self.jumped();
         }
         self.update_controls(true);
         self.set_fullscreen(true)
@@ -387,6 +388,7 @@ impl App {
         {
             log::warn!("failed to seek: {err}");
         }
+        self.jumped();
         Task::none()
     }
 

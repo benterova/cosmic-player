@@ -6,11 +6,18 @@ use mpris_server::{
     Server, Signal, Time, TrackId, Volume,
 };
 use std::any::TypeId;
-use std::{future, process};
+use std::{
+    future, process,
+    time::{Duration, Instant},
+};
 use tokio::sync::{Mutex, mpsc};
 
 use crate::config::RepeatState;
 use crate::{Message, MprisEvent, MprisMeta, MprisState};
+
+/// The slowest and the fastest speed of the menus
+const MIN_RATE: f64 = 0.75;
+const MAX_RATE: f64 = 2.25;
 
 impl MprisMeta {
     fn metadata(&self) -> Metadata {
@@ -59,6 +66,15 @@ impl MprisState {
         }
     }
 
+    /// The position comes only about once a second
+    fn position_after(&self, time: Duration) -> i64 {
+        if self.paused {
+            return self.position_micros;
+        }
+        let time = time.min(Duration::from_secs(1)).as_micros() as f64;
+        self.position_micros + (time * self.rate) as i64
+    }
+
     fn loop_status(&self) -> LoopStatus {
         match self.repeat_state {
             RepeatState::Disabled => LoopStatus::None,
@@ -71,6 +87,8 @@ pub struct Player {
     msg_tx: Mutex<futures::channel::mpsc::Sender<Message>>,
     meta: Mutex<MprisMeta>,
     state: Mutex<MprisState>,
+    /// When the state came
+    since: Mutex<Instant>,
 }
 
 impl Player {
@@ -217,11 +235,15 @@ impl PlayerInterface for Player {
 
     async fn rate(&self) -> fdo::Result<PlaybackRate> {
         log::info!("Rate");
-        Ok(1.0)
+        let state = self.state.lock().await;
+        Ok(state.rate)
     }
 
     async fn set_rate(&self, rate: PlaybackRate) -> Result<()> {
         log::info!("SetRate({})", rate);
+        if (MIN_RATE..=MAX_RATE).contains(&rate) {
+            self.message(Message::PlaybackSpeed(rate)).await?;
+        }
         Ok(())
     }
 
@@ -256,17 +278,18 @@ impl PlayerInterface for Player {
     async fn position(&self) -> fdo::Result<Time> {
         log::info!("Position");
         let state = self.state.lock().await;
-        Ok(Time::from_micros(state.position_micros))
+        let since = self.since.lock().await.elapsed();
+        Ok(Time::from_micros(state.position_after(since)))
     }
 
     async fn minimum_rate(&self) -> fdo::Result<PlaybackRate> {
         log::info!("MinimumRate");
-        Ok(1.0)
+        Ok(MIN_RATE)
     }
 
     async fn maximum_rate(&self) -> fdo::Result<PlaybackRate> {
         log::info!("MaximumRate");
-        Ok(1.0)
+        Ok(MAX_RATE)
     }
 
     async fn can_go_next(&self) -> fdo::Result<bool> {
@@ -394,6 +417,7 @@ fn watcher_stream() -> impl Stream<Item = Message> {
                     msg_tx: Mutex::new(msg_tx),
                     meta: Mutex::new(meta),
                     state: Mutex::new(state),
+                    since: Mutex::new(Instant::now()),
                 },
             )
             .await
@@ -424,7 +448,10 @@ fn watcher_stream() -> impl Stream<Item = Message> {
                                 if new.volume != old.volume {
                                     props.push(Property::Volume(new.volume));
                                 }
-                                if new.position_micros != old.position_micros {
+                                if new.rate != old.rate {
+                                    props.push(Property::Rate(new.rate));
+                                }
+                                if new.jumps != old.jumps {
                                     sigs.push(Signal::Seeked {
                                         position: Time::from_micros(new.position_micros),
                                     });
@@ -434,6 +461,7 @@ fn watcher_stream() -> impl Stream<Item = Message> {
                                     props.push(Property::LoopStatus(new_loop_status));
                                 }
                                 *old = new;
+                                *server.imp().since.lock().await = Instant::now();
                             }
                         }
                         if !props.is_empty() {
@@ -458,4 +486,24 @@ fn watcher_stream() -> impl Stream<Item = Message> {
 pub fn subscription() -> Subscription<Message> {
     struct MprisSubscription;
     Subscription::run_with(TypeId::of::<MprisSubscription>(), |_| watcher_stream())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_goes_on_between_reports() {
+        let mut state = MprisState {
+            position_micros: 5_000_000,
+            rate: 1.5,
+            ..Default::default()
+        };
+        let after = |state: &MprisState, ms| state.position_after(Duration::from_millis(ms));
+        assert_eq!(after(&state, 400), 5_600_000);
+        // Nothing came for long, so the sound may have stopped
+        assert_eq!(after(&state, 60_000), 6_500_000);
+        state.paused = true;
+        assert_eq!(after(&state, 400), 5_000_000);
+    }
 }
