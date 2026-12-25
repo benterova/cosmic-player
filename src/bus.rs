@@ -5,7 +5,10 @@
 //! The video widget could do that too, but only while its window is drawn. The compositor does not let hidden windows
 //! draw, and music has to go on with the next song there.
 
-use std::hash::{Hash, Hasher};
+use std::{
+    future::ready,
+    hash::{Hash, Hasher},
+};
 
 use cosmic::iced::{
     Subscription,
@@ -33,6 +36,9 @@ fn messages(source: &Source) -> impl Stream<Item = Message> + use<> {
     source
         .bus
         .stream_filtered(BUS_MESSAGES)
+        // Tags are read when a file is opened. Some files report a new bitrate all the time, and each message draws the
+        // window.
+        .filter(|x| ready(x.type_() != gst::MessageType::Tag))
         .map(move |x| Message::Bus(id, x))
 }
 
