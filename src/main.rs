@@ -21,6 +21,7 @@ use iced_video_player::{BusEvent, Video, VideoPlayer, gst, gst_pbutils};
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fs, process, thread};
@@ -80,6 +81,25 @@ fn language_name(code: &str) -> Option<String> {
     Some(name.to_string())
 }
 
+/// Store the cover of a song for the window and for the media controls. All of them can read JPEG and PNG, so these are
+/// not decoded here.
+fn write_cover(data: &[u8]) -> Result<tempfile::NamedTempFile, Box<dyn Error>> {
+    let suffix = match image::guess_format(data) {
+        Ok(image::ImageFormat::Jpeg) => ".jpg",
+        _ => ".png",
+    };
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!("cosmic-player.pid{}.", process::id()))
+        .suffix(suffix)
+        .tempfile()?;
+    match image::guess_format(data) {
+        Ok(image::ImageFormat::Jpeg | image::ImageFormat::Png) => file.write_all(data)?,
+        _ => image::load_from_memory(data)?
+            .write_with_encoder(image::codecs::png::PngEncoder::new(&mut file))?,
+    }
+    Ok(file)
+}
+
 fn get_framerate(video: &Video) -> Option<f64> {
     let pipeline = video.pipeline();
     let video_sink: gst::Element = pipeline.property("video-sink");
@@ -102,12 +122,30 @@ fn positive_framerate(framerate: gst::Fraction) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::positive_framerate;
+    use super::{positive_framerate, write_cover};
     use iced_video_player::gst;
 
     #[test]
     fn variable_framerate_uses_fallback() {
         assert_eq!(positive_framerate(gst::Fraction::new(0, 1)), None);
+    }
+
+    #[test]
+    fn covers_keep_their_format() {
+        let picture = image::DynamicImage::new_rgb8(2, 2);
+        for (format, suffix) in [
+            (image::ImageFormat::Jpeg, "jpg"),
+            (image::ImageFormat::Png, "png"),
+            (image::ImageFormat::Bmp, "png"),
+        ] {
+            let mut data = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut data, format).unwrap();
+            let file = write_cover(data.get_ref()).unwrap();
+            assert_eq!(file.path().extension().unwrap(), suffix);
+            let read = image::open(file.path()).unwrap();
+            assert_eq!((read.width(), read.height()), (2, 2));
+        }
+        assert!(write_cover(b"nothing").is_err());
     }
 
     #[test]
@@ -813,35 +851,9 @@ impl App {
                     let sample = tag.get();
                     if let Some(buffer) = sample.buffer() {
                         match buffer.map_readable() {
-                            //TODO: use original format instead of converting to PNG?
-                            Ok(buffer_map) => match image::load_from_memory(&buffer_map) {
-                                Ok(image) => {
-                                    match tempfile::Builder::new()
-                                        .prefix(&format!("cosmic-player.pid{}.", process::id()))
-                                        .suffix(".png")
-                                        .tempfile()
-                                    {
-                                        Ok(mut album_art) => {
-                                            match image.write_with_encoder(
-                                                image::codecs::png::PngEncoder::new(&mut album_art),
-                                            ) {
-                                                Ok(()) => self.album_art_opt = Some(album_art),
-                                                Err(err) => {
-                                                    log::warn!(
-                                                        "failed to write temporary image: {}",
-                                                        err
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        Err(err) => {
-                                            log::warn!("failed to create temporary image: {}", err);
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    log::warn!("failed to load image from memory: {}", err);
-                                }
+                            Ok(buffer_map) => match write_cover(&buffer_map) {
+                                Ok(album_art) => self.album_art_opt = Some(album_art),
+                                Err(err) => log::warn!("failed to store the cover: {err}"),
                             },
                             Err(err) => {
                                 log::warn!("failed to map image buffer: {}", err);
