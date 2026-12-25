@@ -385,7 +385,7 @@ pub struct App {
     playback_speed: f64,
     tablet: tablet::Tablet,
     #[cfg(feature = "xdg-portal")]
-    inhibit: tokio::sync::watch::Sender<bool>,
+    inhibit: tokio::sync::watch::Sender<xdg_portals::Awake>,
 }
 
 impl App {
@@ -501,10 +501,10 @@ impl App {
             self.current_text = None;
         }
 
-        self.inhibit_idle();
         self.set_looping_from_repeat_state();
         self.update_flags();
         self.update_mpris_meta();
+        self.inhibit_idle();
         if self.playback_speed != 1.0 {
             if let Some(video) = &mut self.video_opt {
                 Self::apply_speed(video, self.playback_speed);
@@ -911,13 +911,23 @@ impl App {
     /// Basically, undo [`Self::inhibit_idle`].
     fn allow_idle(&self) {
         #[cfg(feature = "xdg-portal")]
-        let _ = self.inhibit.send(false);
+        let _ = self.inhibit.send(xdg_portals::Awake::No);
     }
 
-    /// Prevent screen from dimming or turning off if there is no keyboard/mouse input.
+    /// Prevent screen from dimming or turning off if there is no keyboard/mouse input. For music on a tablet only
+    /// prevent the device from sleeping.
     fn inhibit_idle(&self) {
         #[cfg(feature = "xdg-portal")]
-        let _ = self.inhibit.send(true);
+        {
+            let has_video = self.video_opt.as_ref().is_some_and(|x| x.has_video());
+            // The session locks when the screen goes off, and the lock screen pauses everything without an album
+            let is_music = !has_video && !self.mpris_meta.album.trim().is_empty();
+            let _ = self.inhibit.send(if tablet_mode() && is_music {
+                xdg_portals::Awake::Sound
+            } else {
+                xdg_portals::Awake::Screen
+            });
+        }
     }
 
     fn set_looping_from_repeat_state(&mut self) {
@@ -1664,7 +1674,7 @@ impl Application for App {
 
         #[cfg(feature = "xdg-portal")]
         let inhibit = {
-            let (tx, rx) = tokio::sync::watch::channel(false);
+            let (tx, rx) = tokio::sync::watch::channel(xdg_portals::Awake::No);
             std::mem::drop(tokio::spawn(crate::xdg_portals::inhibit(rx)));
             tx
         };
